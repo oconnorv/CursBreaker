@@ -1,4 +1,4 @@
-import fitz
+import pymupdf
 import pytest
 from PIL import Image, ImageDraw
 
@@ -29,7 +29,7 @@ def png_path(tmp_path):
 
 @pytest.fixture
 def pdf_path(tmp_path):
-    doc = fitz.open()
+    doc = pymupdf.open()
     for i in range(2):
         page = doc.new_page(width=612, height=792)
         page.insert_text((72, 72), f"Page {i + 1} text")

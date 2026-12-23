@@ -6,6 +6,8 @@ enough to pin the parts we actually own -- request shape, structured-output
 unwrapping, token accounting and error classification.
 """
 
+import json
+
 import pytest
 
 from cursbreaker import providers
@@ -211,6 +213,17 @@ def test_lines_parse_from_the_object_envelope_and_a_code_fence():
 def test_a_malformed_element_costs_only_itself():
     raw = '[{"text": "good", "box_2d": [1,2,3,4]}, {"nope": true}]'
     assert [b.text for b in lines_from_json_text(raw)] == ["good"]
+
+
+@pytest.mark.parametrize("form", ['{"lines": %s}', "%s", "```json\n%s\n```"])
+def test_a_reply_that_was_cut_off_keeps_its_complete_lines(form):
+    # A dense page can hit the output limit anywhere, even inside a word.
+    lines = [LineBox(text=f'{n} {{"so"}}, [he] said', box_2d=[n, 1, n + 1, 9]) for n in range(4)]
+    reply = form % json.dumps([line.model_dump() for line in lines])
+    kept = [lines_from_json_text(reply[:end]) for end in range(len(reply) + 1)]
+    assert kept[-1] == lines
+    assert all(some == lines[:len(some)] for some in kept)
+    assert [len(some) for some in kept] == sorted(len(some) for some in kept)
 
 
 def test_unparseable_text_yields_no_lines_rather_than_raising():

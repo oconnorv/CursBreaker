@@ -14,8 +14,8 @@ When a model id is rejected, the error names what the key can actually see --
 a catalogued id can go stale, and "model not found" alone leaves a user
 guessing.
 
-Requests use the Responses API (``responses.parse`` / ``responses.create``),
-which is where structured output and image input live in the current SDK.
+Requests use the Responses API (``responses.create``), which is where structured
+output and image input live in the current SDK.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from __future__ import annotations
 import base64
 
 from .config import Settings
-from .models import LineBox, LineBoxes, TokenUsage
+from .models import LineBox, TokenUsage
 from .prompts import (
     PROMPT_DETECT,
     PROMPT_LINES_ENVELOPE,
@@ -36,6 +36,7 @@ from .providers import (
     call_with_retries,
     is_model_unavailable,
     is_transient,
+    line_boxes_schema,
     lines_from_json_text,
     short_error,
     transient_message,
@@ -80,6 +81,7 @@ class OpenAIProvider:
             api_key=api_key, timeout=REQUEST_TIMEOUT_S, max_retries=0
         )
         self.usage = TokenUsage()
+        self.stopped_early = False
 
     # -- public API ---------------------------------------------------------
 
@@ -166,6 +168,7 @@ class OpenAIProvider:
                 raise RuntimeError(self._model_gone_message(exc)) from exc
             raise
         self._tally(resp)
+        self.stopped_early = getattr(resp, "status", None) == "incomplete"
         return resp
 
     def _model_gone_message(self, exc: Exception) -> str:
@@ -185,16 +188,15 @@ class OpenAIProvider:
         return msg
 
     def _lines(self, prompt: str, image_png: bytes, mime: str) -> list[LineBox]:
-        """A box-producing call. Uses the ``LineBoxes`` schema so the reply is
-        machine-checked, and still falls back to parsing raw JSON text so a
-        stray code fence or bare array doesn't cost the user a page."""
+        """A box-producing call. The reply is read here instead of by the SDK's
+        ``responses.parse``, which raises when it was cut off at the output limit;
+        that would cost the user the page."""
         kwargs = self._request_kwargs(prompt + PROMPT_LINES_ENVELOPE, image_png, mime)
-        resp = self._run(
-            lambda: self.client.responses.parse(text_format=LineBoxes, **kwargs)
-        )
-        parsed = getattr(resp, "output_parsed", None)
-        if isinstance(parsed, LineBoxes):
-            return list(parsed.lines)
+        kwargs["text"] = {"format": {
+            "type": "json_schema", "name": "LineBoxes", "strict": True,
+            "schema": line_boxes_schema(),
+        }}
+        resp = self._run(lambda: self.client.responses.create(**kwargs))
         return lines_from_json_text(getattr(resp, "output_text", "") or "")
 
     def _tally(self, resp) -> None:

@@ -12,10 +12,9 @@ repositories) ingest CursBreaker output directly -- complementing the hOCR we
 already emit for the IIIF/Islandora world.
 
 We emit one ALTO document per source file with one ``<Page>`` per page,
-mirroring the hOCR builder. Word boxes reuse real engine data when a line
-carries it (Tesseract); otherwise they are synthesized by splitting the line
-box in proportion to word length (the same approach, and the same helper, as
-hOCR), since Gemini returns reliable *line* boxes but not per-word boxes.
+mirroring the hOCR builder and taking word boxes from the same helper. Lines a
+person has corrected or confirmed carry ALTO's standard correction status,
+``CS="true"``, so a repository can tell checked text from raw transcription.
 """
 
 from __future__ import annotations
@@ -133,8 +132,8 @@ def _build_page(layout, page: PageResult, pi: int) -> None:
     )
     for li, line in enumerate(page.lines, start=1):
         line_el = _sub(block, "TextLine", ID=f"line_{pi}_{li}", **_geom(line.box))
-        # Real engine boxes when usable; otherwise (or when those boxes fail the
-        # sanity check) the sanitized proportional split.
+        if line.checked:
+            line_el.set("CS", "true")
         word_iter = word_boxes_for_line(line)
         for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
             if wi > 1:

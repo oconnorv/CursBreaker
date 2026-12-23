@@ -7,6 +7,7 @@ work (target size, abbreviation expansions, landmarks, plain-language glossary).
 """
 import re
 
+import lxml.html
 from fastapi.testclient import TestClient
 
 from cursbreaker.server import app
@@ -109,7 +110,7 @@ def test_interactive_targets_are_at_least_44px():
         i = css.index(selector)
         return css[i: css.index("}", i)]
     for selector in (".btn {", ".theme-seg {", ".staged .rm {", ".skip-link {",
-                     ".disclosure {", ".advanced summary"):
+                     ".disclosure {", ".advanced summary", ".line-checked {"):
         assert "min-height: 44px" in block(selector), f"{selector} missing 44px target"
     # Form fields too.
     assert "min-height: 44px" in block("input[type=text]")
@@ -140,3 +141,47 @@ def test_plain_language_glossary_present():
     # Defines the core terms a newcomer wouldn't know.
     for term in ("Handwriting transcription", "Bounding box", "API key", "Token"):
         assert f"<dt>{term}</dt>" in html or f">{term}</dt>" in html
+
+
+# --- the correction screen ------------------------------------------------ #
+def _review_js():
+    return client.get("/static/review.js").text
+
+
+def test_correction_screen_controls_are_named():
+    (dialog,) = lxml.html.fromstring(_html()).xpath("//dialog[@id='review']")
+    assert dialog.get("aria-labelledby") == "review-title"
+    controls = dialog.xpath(".//button | .//select | .//*[@tabindex]")
+    assert len(controls) >= 8
+    for control in controls:
+        assert control.get("aria-label") or control.text_content().strip(), control.get("id")
+    # Each line's text field and its group of buttons say which line they are for.
+    assert _review_js().count('setAttribute("aria-label", `Line ${i + 1}`)') == 2
+
+
+def test_correction_screen_announces_saving_and_trouble():
+    html = _html()
+    assert 'id="review-status" role="status"' in html
+    # "Saving..." comes and goes with every pause in typing: shown, not read out.
+    assert 'id="review-saving" aria-hidden="true"' in html
+
+
+def test_marks_on_the_scan_can_be_told_apart():
+    """1.4.11: they show on white and on aged paper, and 1.4.1: lines that need a
+    look are dashed and say so in words, not only in another colour."""
+    css = _css()
+    marks = re.findall(r"\.review-sheet [^{]*\{[^}]*stroke: (#[0-9a-f]{6})", css)
+    assert len(marks) == 3
+    for paper in ("#ffffff", "#e6d5b0"):
+        for mark in marks:
+            assert _ratio(_rgb(mark), _rgb(paper)) >= 3, f"{mark} on {paper}"
+    assert re.search(r"\.review-sheet \.doubtful \{[^}]*stroke-dasharray", css)
+    assert _review_js().count("<b>Needs a look:</b>") == 4
+
+
+def test_drawing_a_box_does_not_take_a_mouse():
+    html, js = _html(), _review_js()
+    assert "By keyboard: arrow keys move the box" in html
+    assert "drawWithKeys" in js
+    # 2.5.7: nor dragging. Two clicks do the same.
+    assert "or click two opposite corners" in html

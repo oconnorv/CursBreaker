@@ -8,10 +8,11 @@ from lxml import etree
 from cursbreaker import tesseract_client
 from cursbreaker.config import Settings
 from cursbreaker.gemini_client import MockProvider
-from cursbreaker.hocr import XHTML_NS
+from cursbreaker.hocr import XHTML_NS, read_hocr
 from cursbreaker.models import LineBox
 from cursbreaker.pipeline import (
     estimate_usage,
+    load_page,
     process_batch,
     process_file,
     process_page,
@@ -397,6 +398,77 @@ def test_progress_one_pass_single_call(png_path, tmp_path):
     assert "locating lines (Gemini)" not in joined  # no separate detect step
 
 
+class _StoppingProvider(MockProvider):
+    """An AI service that gets no further than two of the four lines in some of
+    its answers."""
+
+    def __init__(self, *stops_in):
+        super().__init__()
+        self.stops_in, self.calls = stops_in, []
+
+    def _answer(self, call, lines):
+        self.calls.append(call)
+        self.stopped_early = call in self.stops_in
+        return lines[:2] if self.stopped_early else lines
+
+    def transcribe_text(self, image_png, mime="image/png"):
+        return "\n".join(self._answer("text", self._LINES))
+
+    def detect_lines(self, image_png, mime="image/png"):
+        return self._answer("boxes", self._boxes())
+
+    def transcribe_with_boxes(self, image_png, mime="image/png"):
+        return self._answer("both", self._boxes())
+
+
+@pytest.mark.parametrize("mode, stops_in, calls", [
+    ("one_pass", "both", ["both", "text"]),  # the text alone takes less room
+    ("two_pass", "boxes", ["text", "boxes"]),
+])
+def test_a_page_too_long_for_one_answer_keeps_all_its_text(png_path, tmp_path, mode, stops_in, calls):
+    out = tmp_path / "out"
+    provider = _StoppingProvider(stops_in)
+    result = process_file(png_path, provider, Settings(mode=mode), out)
+    assert provider.calls == calls
+    assert (out / "sample.txt").read_text("utf-8").splitlines() == provider._LINES
+    (page,) = read_hocr((out / "sample.hocr").read_bytes()).pages
+    assert [line.text for line in page.lines] == provider._LINES
+    assert not any(line.is_cut_off for line in load_page(out, result.image_names[0]).lines)
+
+
+def test_a_transcription_that_stopped_early_is_pointed_out(png_path, tmp_path):
+    out = tmp_path / "out"
+    provider = _StoppingProvider("text")
+    events = _collect_progress([png_path], provider, Settings(), out)
+    assert any("may be missing" in e.message for e in events)
+    lines = load_page(out, "sample.png").lines
+    # The last line it did write is marked; what only the other pass saw is an extra.
+    assert [line.doubt for line in lines] == ["", "cut_off", "extra", "extra"]
+
+
+def test_a_page_only_the_locating_pass_could_read_is_not_left_empty(png_path, tmp_path):
+    class Silent(MockProvider):
+        def transcribe_text(self, image_png, mime="image/png"):
+            return ""
+
+    out = tmp_path / "out"
+    process_file(png_path, Silent(), Settings(), out)
+    assert (out / "sample.txt").read_text("utf-8").splitlines() == MockProvider._LINES
+
+
+def test_a_malformed_box_costs_only_its_position(png_path, tmp_path):
+    class Sloppy(MockProvider):
+        def _boxes(self):
+            boxes = super()._boxes()
+            boxes[1].box_2d = [300, 80, 410]
+            return boxes
+
+    out = tmp_path / "out"
+    process_file(png_path, Sloppy(), Settings(mode="one_pass"), out)
+    (page,) = read_hocr((out / "sample.hocr").read_bytes()).pages
+    assert [line.text for line in page.lines] == MockProvider._LINES
+
+
 def test_progress_text_mode_uses_tesseract_wording(tmp_path):
     if not tesseract_client.is_available():
         pytest.skip("Tesseract binary not installed")
@@ -560,9 +632,10 @@ def test_outputs_only_hocr_writes_just_the_hocr_document(png_path, tmp_path):
     r = process_file(png_path, MockProvider(), Settings(mode="one_pass"), out, outputs={"hocr"})
     assert r.hocr_name and (out / r.hocr_name).exists()
     assert r.txt_name is None and r.alto_name is None and r.pdf_name is None
-    # Page PNGs are always written (they back Preview), but aren't a document.
+    # Page images and their lines are always kept (they back the correction
+    # screen), but aren't documents.
     assert r.image_names and all((out / n).exists() for n in r.image_names)
-    docs = sorted(p.name for p in out.iterdir() if not p.name.endswith(".png"))
+    docs = sorted(p.name for p in out.iterdir() if not p.name.endswith((".png", ".json")))
     assert docs == [r.hocr_name]  # hOCR is the only document on disk
 
 
@@ -605,11 +678,11 @@ def test_pdf_input_searchable_pdf_overlays_the_original(pdf_path, tmp_path):
     """A PDF input gets the text overlaid on a copy of the *original* PDF: the
     output keeps the source page size (no 300-dpi re-rasterization) and the
     original page content survives alongside the searchable layer."""
-    import fitz
+    import pymupdf
     out = tmp_path / "out"
     r = process_file(pdf_path, MockProvider(), Settings(mode="one_pass"), out, outputs={"pdf"})
     assert r.pdf_name
-    with fitz.open(out / r.pdf_name) as doc:
+    with pymupdf.open(out / r.pdf_name) as doc:
         assert doc.page_count == 2
         # 612x792 source page preserved -> overlay, not a pixel-sized re-raster.
         assert round(doc[0].rect.width) == 612 and round(doc[0].rect.height) == 792
@@ -619,7 +692,7 @@ def test_pdf_input_searchable_pdf_overlays_the_original(pdf_path, tmp_path):
 def test_image_input_searchable_pdf_embeds_full_resolution(png_path, tmp_path):
     """An image input embeds the full-resolution original, even when the OCR
     render was downscaled -- so the user never gets a down-scaled image back."""
-    import fitz
+    import pymupdf
     from PIL import Image
     ow, oh = Image.open(png_path).size  # 800x600
     out = tmp_path / "out"
@@ -628,7 +701,7 @@ def test_image_input_searchable_pdf_embeds_full_resolution(png_path, tmp_path):
         outputs={"pdf"},
     )
     assert r.pdf_name
-    with fitz.open(out / r.pdf_name) as doc:
+    with pymupdf.open(out / r.pdf_name) as doc:
         assert round(doc[0].rect.width) == ow and round(doc[0].rect.height) == oh
 
 
@@ -637,8 +710,8 @@ def test_image_input_searchable_pdf_embeds_full_resolution(png_path, tmp_path):
 def _text_layer_pdf(path, n=2):
     """A PDF that already carries a real, substantial text layer (above the
     detection threshold), like a born-digital or already-OCR'd document."""
-    import fitz
-    doc = fitz.open()
+    import pymupdf
+    doc = pymupdf.open()
     for _ in range(n):
         doc.new_page(width=612, height=792).insert_text(
             (72, 100), "This page already carries a real searchable text layer. " * 6
@@ -649,13 +722,13 @@ def _text_layer_pdf(path, n=2):
 
 def _image_only_pdf(path, n=2):
     """A scanned PDF with no text layer -- each page is just an image."""
-    import fitz
-    doc = fitz.open()
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40))
+    import pymupdf
+    doc = pymupdf.open()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40))
     pix.clear_with(220)
     for _ in range(n):
         doc.new_page(width=612, height=792).insert_image(
-            fitz.Rect(0, 0, 612, 792), pixmap=pix
+            pymupdf.Rect(0, 0, 612, 792), pixmap=pix
         )
     doc.save(path)
     doc.close()
@@ -677,7 +750,7 @@ def test_skip_overlay_passes_already_searchable_pdf_through_unchanged(tmp_path):
 
 
 def test_skip_overlay_still_overlays_a_scan_without_text(tmp_path):
-    import fitz
+    import pymupdf
     src = tmp_path / "scan.pdf"
     _image_only_pdf(src)
     original = src.read_bytes()
@@ -689,7 +762,7 @@ def test_skip_overlay_still_overlays_a_scan_without_text(tmp_path):
     # No existing layer -> the batch-wide skip doesn't apply to this file; our
     # searchable overlay is still added.
     assert (out / r.pdf_name).read_bytes() != original
-    with fitz.open(out / r.pdf_name) as doc:
+    with pymupdf.open(out / r.pdf_name) as doc:
         assert doc[0].get_text().strip()  # now searchable
 
 
@@ -810,3 +883,82 @@ def test_no_cancel_completes_normally(png_path, tmp_path):
         [png_path], MockProvider(), Settings(), out, should_cancel=lambda: False
     )
     assert len(results) == 1 and results[0].error is None
+
+
+# --- positions, and never losing the text -------------------------------- #
+
+@pytest.mark.parametrize("orientation, size", [(1, (900, 1140)), (6, (1140, 900))])
+def test_positions_fit_the_original_scan_when_a_smaller_copy_was_sent(tmp_path, orientation, size):
+    # "Max image dimension" shrinks what the AI service gets, and a camera may store
+    # a photo on its side. People pair the hOCR with their own file, seen upright.
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    photo = tmp_path / "photo.jpg"
+    Image.new("RGB", size, "white").save(photo, exif=exif)
+    out = tmp_path / "out"
+    process_file(photo, MockProvider(), Settings(max_dimension=500), out)
+    (page,) = read_hocr((out / "photo.hocr").read_bytes()).pages
+    assert (page.width, page.height) == (900, 1140)
+    top = MockProvider()._boxes()[0].box_2d
+    box = page.lines[0].box
+    for found, wanted in zip(
+        (box.y0, box.x0, box.y1, box.x1), (top[0] * 1.14, top[1] * 0.9, top[2] * 1.14, top[3] * 0.9)
+    ):
+        assert abs(found - wanted) <= 2
+    assert Image.open(out / "photo.png").size == (395, 500)  # the copy that was sent
+
+
+def test_trouble_placing_words_never_loses_the_text(png_path, tmp_path, monkeypatch):
+    from cursbreaker import pipeline
+
+    def broken(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(pipeline, "settle_on_ink", broken)
+    out = tmp_path / "out"
+    result = process_file(png_path, MockProvider(), Settings(), out)
+    assert result.error is None
+    assert (out / "sample.txt").read_text("utf-8").splitlines() == MockProvider._LINES
+    (page,) = read_hocr((out / "sample.hocr").read_bytes()).pages
+    assert [line.text for line in page.lines] == MockProvider._LINES
+
+
+def test_files_of_the_same_name_do_not_overwrite_each_other(png_path, tmp_path):
+    paths = []
+    for folder in ("box1", "box2", "box3"):
+        (tmp_path / folder).mkdir()
+        paths.append(tmp_path / folder / "Letter.png")
+        paths[-1].write_bytes(png_path.read_bytes())
+    paths[2] = paths[2].rename(paths[2].with_name("letter.PNG"))  # the same name to Windows
+    out = tmp_path / "out"
+    results = process_batch(paths, MockProvider(), Settings(), out, outputs=["txt"])
+    assert [r.txt_name for r in results] == ["Letter.txt", "Letter_2.txt", "letter_3.txt"]
+    assert sorted(p.name for p in out.glob("*.txt")) == ["Letter.txt", "Letter_2.txt", "letter_3.txt"]
+    assert [r.image_names for r in results] == [["Letter.png"], ["Letter_2.png"], ["letter_3.png"]]
+
+
+@pytest.mark.parametrize("image_first", [False, True])
+def test_a_page_image_is_not_mistaken_for_a_page_of_its_document(
+    png_path, pdf_path, tmp_path, image_first
+):
+    # A folder can hold both ledger.pdf and ledger_page_0001.png, and that is what
+    # the image of its first page is called here.
+    image = png_path.rename(png_path.with_name(f"{pdf_path.stem}_page_0001.png"))
+    files = [(image, 1), (pdf_path, 2)] if image_first else [(pdf_path, 2), (image, 1)]
+    paths, counts = zip(*files)
+    results = process_batch(
+        list(paths), MockProvider(), Settings(), tmp_path / "out", unit_counts=list(counts)
+    )
+    names = [name for r in results for name in r.image_names]
+    assert len(names) == 3 and len(set(names)) == 3
+    # On its own it keeps its name.
+    (alone,) = process_batch([image], MockProvider(), Settings(), tmp_path / "alone", unit_counts=[1])
+    assert alone.txt_name == f"{pdf_path.stem}_page_0001.txt"
+
+
+@pytest.mark.parametrize("provider, name", [("anthropic", "Claude"), ("openai", "OpenAI")])
+def test_progress_names_the_service_in_use(png_path, tmp_path, provider, name):
+    events = _collect_progress([png_path], MockProvider(), Settings(provider=provider), tmp_path / "out")
+    messages = " ".join(e.message for e in events)
+    assert f"transcribing ({name})" in messages and f"locating lines ({name})" in messages
+    assert "Gemini" not in messages

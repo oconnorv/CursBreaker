@@ -412,7 +412,7 @@ abbr[title] { text-decoration: underline dotted; text-underline-offset: 2px; cur
 .glossary-body dt { color: var(--text); font-weight: 600; margin-top: 10px; }
 .glossary-body dd { margin: 2px 0 0; padding: 0; }
 
-/* Preview dialog (native <dialog> -> focus trap, Esc, inert background for free) */
+/* Dialogs (native <dialog> -> focus trap, Esc, inert background for free) */
 dialog.modal {
   border: none; padding: 0; background: transparent; color: var(--text);
   max-width: 92vw; max-height: 92vh;
@@ -421,11 +421,8 @@ dialog.modal::backdrop { background: rgba(0,0,0,.7); }
 .modal-inner { background: var(--panel); border-radius: 12px; max-width: 92vw; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .modal-title { margin: 0; font-size: 15px; }
-.modal-body { overflow: auto; padding: 12px; }
-.modal-body img { max-width: 86vw; max-height: 74vh; display: block; }
 
-/* In-app folder picker (the "Browse…" dialog for add-from-path). Reuses the
-   preview modal's shell (.modal / .modal-inner / .modal-head). */
+/* In-app folder picker (the "Browse…" dialog for add-from-path). */
 .folder-modal .modal-inner { width: 560px; max-width: 92vw; }
 .folder-roots { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px 0; }
 .folder-nav { display: flex; align-items: center; gap: 10px; padding: 10px 16px; }
@@ -444,9 +441,75 @@ dialog.modal::backdrop { background: rgba(0,0,0,.7); }
 .folder-status { margin: 0; padding: 10px 16px; font-size: 13px; }
 .folder-actions { display: flex; justify-content: flex-end; padding: 0 16px 14px; }
 
+/* Correction screen: the scan on one side, its lines on the other. Each half
+   scrolls by itself, so the scan can follow the line being worked on. */
+html:has(.review[open]) { overflow: hidden; }
+.review {
+  width: 100%; height: 100vh; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: none; background: var(--panel); color: var(--text);
+}
+.review[open] { display: flex; flex-direction: column; }
+.review-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+}
+.review-turn { display: flex; align-items: center; gap: 8px; }
+.review-turn select { width: auto; }
+.review-saved { margin-left: auto; font-size: 13px; color: var(--muted); max-width: 46ch; }
+.review-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.review-scan, .review-text { position: relative; min-height: 0; display: flex; flex-direction: column; }
+.review-scan { border-right: 1px solid var(--border); }
+.review-bar {
+  display: flex; align-items: center; gap: 12px; min-height: 60px; margin: 0; padding: 7px 16px;
+  font-size: 13px; line-height: 1.5; border-bottom: 1px solid var(--border);
+}
+.review-pane { flex: 1; min-height: 0; overflow: auto; scroll-behavior: smooth; background: var(--bg); }
+.review-pane:focus-visible { outline-offset: -3px; }
+.review-sheet { display: block; width: 100%; cursor: pointer; }
+.review-sheet.drawing { cursor: crosshair; touch-action: none; }
+.review-zoom { position: absolute; right: 20px; bottom: 16px; display: flex; gap: 6px; z-index: 1; }
+.review-list { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 40vh; }
+
+/* Marks on the scan. It is paper-coloured in both themes, so these don't follow
+   the theme, and each kind also differs in line style, not only in colour. */
+.review-sheet rect, .strip rect { fill: transparent; stroke: #6a49ff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.review-sheet .checked { stroke: #0b6b45; }
+.review-sheet .doubtful { stroke: #a83200; stroke-width: 2; stroke-dasharray: 7 4; }
+.review-sheet .current, .review-sheet .drawn { stroke-width: 3; }
+.review-sheet .drawn { fill: rgba(106, 73, 255, .12); }
+.review-sheet .word, .strip .word { stroke: none; fill: #ffd84d; mix-blend-mode: multiply; }  /* like a marker pen */
+
+.review-lines { list-style: none; margin: 0 0 12px; padding: 0; }
+.review-line { padding: 10px 12px; border: 1px solid transparent; border-left: 5px solid transparent; border-radius: 10px; }
+.review-line.doubtful { border-left: 5px dashed var(--err-ink); }
+.review-line.current { background: var(--panel-2); border-color: var(--border-strong); }
+.strip { display: block; width: 100%; max-height: 96px; margin-bottom: 6px; border-radius: 6px; cursor: pointer; }
+.review .line-text { font-size: 17px; background: var(--panel); }
+.line-row { display: flex; align-items: center; gap: 12px; }
+.line-checked { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; cursor: pointer; }
+.line-checked input { width: 18px; height: 18px; accent-color: var(--accent); }
+/* The current line's tools show in the bar above the list, where they never move
+   or push anything. In the markup they follow the line's text, and so they do
+   when moving with Tab. */
+.line-tools { display: none; }
+.current .line-tools {
+  position: absolute; top: 0; left: 0; right: 0; min-height: 60px; padding: 7px 16px;
+  display: flex; align-items: center; gap: 8px;
+}
+.line-number { margin-right: auto; font-size: 14px; }
+.line-note, .line-removed { margin: 2px 0 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+.line-note b { color: var(--text); }
+.line-note mark { background: none; color: var(--text); font-weight: 700; text-decoration: underline; }
+
+/* No room for two columns: the scan goes above the lines. */
+@media (max-width: 800px) {
+  .review-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 38% minmax(0, 1fr); }
+  .review-scan { border-right: none; border-bottom: 1px solid var(--border); }
+}
+
 /* Respect users who prefer less motion. */
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
+  html, .review-pane { scroll-behavior: auto; }
   *, *::before, *::after {
     transition-duration: .01ms !important;
     animation-duration: .01ms !important;

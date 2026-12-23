@@ -1,10 +1,11 @@
 from PIL import Image, TiffImagePlugin, UnidentifiedImageError
 
-import fitz
+import pymupdf
 
 from cursbreaker.images import (
     count_content_pages,
     is_supported,
+    iter_pages,
     load_output_images,
     load_pages,
     pdf_has_text_layer,
@@ -181,15 +182,15 @@ def test_output_image_multiframe_tiff_falls_back_to_decoded_frames(tmp_path):
 def _pdf(path, texts):
     """A PDF whose page i shows ``texts[i]`` (empty string -> a bare image page,
     i.e. a scan with no text layer)."""
-    doc = fitz.open()
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 40))
+    doc = pymupdf.open()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40))
     pix.clear_with(220)
     for t in texts:
         page = doc.new_page(width=612, height=792)
         if t:
             page.insert_text((72, 100), t)
         else:
-            page.insert_image(fitz.Rect(0, 0, 612, 792), pixmap=pix)
+            page.insert_image(pymupdf.Rect(0, 0, 612, 792), pixmap=pix)
     doc.save(path)
     doc.close()
     return path
@@ -218,3 +219,19 @@ def test_pdf_has_text_layer_true_when_most_pages_have_text(tmp_path):
     # still counts as already searchable.
     p = _pdf(tmp_path / "mostly.pdf", ["Real searchable text here. " * 6] * 3 + ["", ""])
     assert pdf_has_text_layer(p) is True
+
+
+def test_a_photo_is_turned_upright_and_measured_that_way(tmp_path):
+    p = tmp_path / "photo.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored on its side: turn 90 degrees to view
+    Image.new("RGB", (800, 600), "white").save(p, exif=exif)
+    (page,) = load_pages(p, max_dimension=400)
+    assert (page.orig_width, page.orig_height) == (600, 800)
+    assert (page.sent_width, page.sent_height) == (300, 400)
+
+
+def test_pdf_pages_can_be_rendered_at_a_given_width(pdf_path):
+    pages = list(iter_pages(pdf_path, pdf_widths=[1224, 306], stem="renamed"))
+    assert [(p.sent_width, p.sent_height) for p in pages] == [(1224, 1584), (306, 396)]
+    assert [p.output_stem for p in pages] == ["renamed_page_0001", "renamed_page_0002"]

@@ -9,6 +9,8 @@ re-rendered to PNG at the dimensions the bounding boxes refer to, so the
 from __future__ import annotations
 
 import errno
+import logging
+import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -19,7 +21,7 @@ from .align import align_lines, align_words
 from .alto import build_alto
 from .config import Settings
 from .gemini_client import TranscriptionProvider
-from .hocr import build_hocr, normalized_to_pixel
+from .hocr import build_hocr, normalized_to_pixel, split_line_into_words, word_boxes_sane
 from .images import (
     PDF_EXT,
     blank_png,
@@ -27,9 +29,18 @@ from .images import (
     iter_pages,
     load_output_images,
     load_pages,
+    page_stem,
     pdf_has_text_layer,
 )
-from .models import OcrWord, PageResult, PixelBox, PlacedLine, TokenUsage, TranscribedLine
+from .ink import settle_on_ink
+from .models import (
+    FinishedText,
+    OcrWord,
+    PageResult,
+    PixelBox,
+    TokenUsage,
+    TranscribedLine,
+)
 from .pricing import PRICES_AS_OF, cost_for, effective_rates, pricing_for
 from .providers import provider_info
 from .searchable_pdf import (
@@ -37,6 +48,9 @@ from .searchable_pdf import (
     write_searchable_pdf_over_source,
 )
 from . import tesseract_client
+
+log = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class ProgressEvent:
@@ -117,6 +131,9 @@ _EST_OUTPUT_PER_PAGE_HIGH = {"two_pass": 9000, "one_pass": 5400}
 @dataclass
 class FileResult:
     source_name: str
+    stem: str = ""  # what its outputs are called, without the extension
+    ocr_system: str = ""  # what hOCR and ALTO say made its text
+    keeps_own_text: bool = False  # its PDF was passed through, without our text
     n_pages: int = 0
     n_lines: int = 0
     txt_name: str | None = None
@@ -124,9 +141,19 @@ class FileResult:
     alto_name: str | None = None
     pdf_name: str | None = None
     image_names: list[str] = field(default_factory=list)
+    progress: list[dict[str, int]] = field(default_factory=list)  # PageResult.progress, per page
     error: str | None = None
-    # Tokens this file billed to Gemini (zero for Printed-only mode).
+    # Tokens this file was billed for (zero for Printed-only mode).
     token_usage: TokenUsage = field(default_factory=TokenUsage)
+
+    @property
+    def names(self) -> dict[str, str]:
+        """The output files that were written, by format."""
+        written = {
+            "txt": self.txt_name, "hocr": self.hocr_name,
+            "alto": self.alto_name, "pdf": self.pdf_name,
+        }
+        return {kind: name for kind, name in written.items() if name}
 
 
 def process_page(
@@ -172,52 +199,64 @@ def _process_page_handwriting(
     page_total: int = 0,
     should_cancel: CancelCheck | None = None,
 ) -> PageResult:
-    """Gemini transcription (one-pass, or two-pass with line alignment). The
-    Gemini text is always authoritative; when ``refine_word_boxes`` is set and
+    """Transcription by the AI service (one-pass, or two-pass with line alignment).
+    Its text is always authoritative; when ``refine_word_boxes`` is set and
     Tesseract is available, real per-word boxes are layered on afterwards."""
     report = report or _noop
     pg = f"Page {page_no}/{page_total}"
+    service = provider_info(settings.provider).short_label
     png = loaded.to_png_bytes()
-    if settings.mode == "one_pass":
-        report(f"{pg} · transcribing + locating (Gemini)…", stage="page")
-        items = provider.transcribe_with_boxes(png)
-        plain_text = "\n".join(i.text for i in items)
-        placed: list[PlacedLine] = [
-            PlacedLine(text=i.text, box_2d=list(i.box_2d), is_interpolated=False)
-            for i in items
-        ]
-    else:
-        report(f"{pg} · transcribing (Gemini)…", stage="page")
-        text = provider.transcribe_text(png)
-        # Cancelled during the first pass? Stop before the second (billed) call
-        # so the user isn't charged for a request they no longer want.
+
+    # Checked between the (billed) calls, so the user isn't charged for a request
+    # they no longer want, and before the local placement work.
+    def stop_if_cancelled() -> None:
         if should_cancel and should_cancel():
             raise JobCancelled()
-        report(f"{pg} · locating lines (Gemini)…", stage="page")
-        detected = provider.detect_lines(png)
-        placed = align_lines(text.splitlines(), detected)
-        plain_text = text
 
-    # Skip the (local but per-line) Tesseract refinement if cancelled by now.
-    if should_cancel and should_cancel():
-        raise JobCancelled()
-    w, h = loaded.sent_width, loaded.sent_height
-    lines: list[TranscribedLine] = []
-    for p in placed:
-        conf = (
-            settings.interpolated_confidence if p.is_interpolated
-            else settings.word_confidence
-        )
-        lines.append(
-            TranscribedLine(
-                text=p.text,
-                box=normalized_to_pixel(p.box_2d, w, h),
-                confidence=conf,
+    text, cut_off, detected = "", False, None
+    if settings.mode == "one_pass":
+        report(f"{pg} · transcribing + locating ({service})…", stage="page")
+        detected = provider.transcribe_with_boxes(png)
+        stop_if_cancelled()
+    # Two passes, also when a crowded page didn't fit in the answer of one: its
+    # text by itself takes far less room.
+    if detected is None or provider.stopped_early:
+        report(f"{pg} · transcribing ({service})…", stage="page")
+        text = provider.transcribe_text(png)
+        cut_off = provider.stopped_early
+        if cut_off:
+            report(
+                f"{pg} · {service} stopped early, so the end of this page may be missing",
+                stage="page",
             )
+        stop_if_cancelled()
+    if detected is None:
+        report(f"{pg} · locating lines ({service})…", stage="page")
+        detected = provider.detect_lines(png)
+        stop_if_cancelled()
+    if not text.strip():  # one pass, or nothing came of the first of two
+        text = "\n".join(line.text for line in detected)
+    placed = align_lines(text.splitlines(), detected)
+    w, h = loaded.sent_width, loaded.sent_height
+    lines = [
+        TranscribedLine(
+            text=p.text,
+            box=normalized_to_pixel(p.box_2d, w, h),
+            position_estimated=p.is_interpolated,
+            second_reading=p.second_reading,
+            new_paragraph=p.new_paragraph,
+            is_extra=p.is_extra,
         )
+        for p in placed
+    ]
+    if cut_off:
+        for line in [line for line in lines if not line.is_extra][-1:]:
+            line.is_cut_off = True
+    report(f"{pg} · matching words to the page…", stage="page")
+    _place_on_ink(loaded, lines, settings)
     # Optional, purely additive: refine word *positions* with Tesseract. The
-    # Gemini transcription above is already final; this only attaches real
-    # per-word boxes where Tesseract agrees, and can never change the text.
+    # transcription above is already final; this only attaches Tesseract's
+    # per-word boxes where it agrees, and can never change the text.
     if settings.refine_word_boxes and tesseract_client.is_available(settings):
         report(f"{pg} · refining word positions (Tesseract)…", stage="page")
         _refine_word_boxes(loaded.image, lines, settings)
@@ -226,8 +265,29 @@ def _process_page_handwriting(
         width=w,
         height=h,
         lines=lines,
-        plain_text=plain_text,
+        plain_text=text,
     )
+
+
+def _place_on_ink(loaded, lines: list[TranscribedLine], settings: Settings) -> None:
+    """Settle lines whose boxes are someone's estimate onto the writing itself,
+    word by word. In place, local, and changes positions only."""
+    guessed = {i for i, line in enumerate(lines) if line.position_estimated}
+    try:
+        found = settle_on_ink(loaded.image, lines, estimated=guessed)
+    except Exception:
+        # Placement is a bonus on top of a paid-for transcription; a surprise in
+        # one page image must never lose the text.
+        log.exception("Could not match words to the page image for %s", loaded.output_stem)
+        found = set()
+    for i, line in enumerate(lines):
+        line.position_estimated = i in guessed and i not in found
+        line.confidence = (
+            settings.interpolated_confidence if line.position_estimated
+            else settings.word_confidence
+        )
+        for word in line.words or ():
+            word.confidence = line.confidence
 
 
 def _process_page_text_only(
@@ -259,9 +319,9 @@ def _process_page_text_only(
 def _refine_word_boxes(
     page_image, lines: list[TranscribedLine], settings: Settings
 ) -> None:
-    """In place: attach real Tesseract word boxes to each line where the engine's
-    text agrees with Gemini's. Line text is never touched; any per-line failure
-    is swallowed so that line simply keeps its proportional word boxes."""
+    """In place: use Tesseract's word boxes wherever its reading agrees with the
+    transcription. Line text is never touched. Words it can't read keep the boxes
+    measured from the ink, and any per-line failure leaves that line as it was."""
     for line in lines:
         try:
             ocr_words = _tesseract_words_for_line(page_image, line.box, settings)
@@ -269,14 +329,18 @@ def _refine_word_boxes(
             # Tesseract choking on one region must not lose that line's text.
             continue
         if not ocr_words:
-            continue  # leave words=None -> hOCR splits the line box proportionally
-        line.words = align_words(
+            continue
+        words = align_words(
             line.text,
             ocr_words,
             line.box,
             matched_conf=settings.word_confidence,
             fallback_conf=settings.interpolated_confidence,
+            fallback=line.words,
         )
+        # Tesseract on a hard hand can return nested or empty boxes.
+        if line.words is None or word_boxes_sane([word.box for word in words], line.box):
+            line.words = words
 
 
 def _tesseract_words_for_line(
@@ -303,8 +367,8 @@ def _tesseract_words_for_line(
 
 # Document output kinds a run can write. An empty/unknown selection means "all of
 # them", so the default (and a malformed request) still produces everything. Page
-# images are deliberately not here -- they're internal scaffolding (they back the
-# box-overlay Preview and are embedded in the searchable PDF), never a download.
+# images are deliberately not here -- they're internal scaffolding (the correction
+# screen shows them and the searchable PDF embeds them), never a download.
 OUTPUT_FORMATS = ("txt", "hocr", "alto", "pdf")
 
 
@@ -314,6 +378,37 @@ def _wanted_outputs(outputs: Collection[str] | None) -> set[str]:
         return set(OUTPUT_FORMATS)
     wanted = {o for o in outputs if o in OUTPUT_FORMATS}
     return wanted or set(OUTPUT_FORMATS)
+
+
+def _ocr_system(settings: Settings) -> str:
+    """What hOCR and ALTO say made the text."""
+    content = settings.content_type or "handwriting"
+    if content == "text":
+        return "CursBreaker (text)"
+    refined = "+wordboxes" if settings.refine_word_boxes else ""
+    return f"CursBreaker ({content}/{settings.mode}{refined})"
+
+
+def _finished_page(page: PageResult, loaded, settings: Settings) -> PageResult:
+    """A page read from an hOCR file, on the image of the scan opened with it."""
+    width, height = loaded.sent_width, loaded.sent_height
+    if abs(page.width * height / (page.height * width) - 1) > 0.02:
+        raise ValueError(
+            f"Page {loaded.page_index + 1} has a different shape in the scan than in the "
+            ".hocr file. Do they belong together?"
+        )
+    # Some programs only place whole lines. Our own first versions did too, and
+    # split them evenly into words. Such a page is placed properly now.
+    only_lines = all(
+        not line.words
+        or [(w.text, w.box) for w in line.words] == split_line_into_words(line.text, line.box)
+        for line in page.lines
+    )
+    page = page.resized(width, height)
+    page.image_name = f"{loaded.output_stem}.png"
+    if only_lines and not any(line.checked for line in page.lines):
+        _place_on_ink(loaded, page.lines, settings)
+    return page
 
 
 def process_file(
@@ -326,9 +421,20 @@ def process_file(
     should_cancel: CancelCheck | None = None,
     outputs: Collection[str] | None = None,
     skip_text_overlay: bool = False,
+    stem: str | None = None,
+    finished: FinishedText | None = None,
 ) -> FileResult:
+    """Transcribe one file and write its outputs, named ``stem`` (default: the
+    file's own name). With ``finished``, the text comes from there instead, to be
+    corrected: ``provider`` isn't used and can be ``None``."""
     report = report or _noop
     path = Path(path)
+    stem = stem or path.stem
+    # The user can opt (batch-wide) to keep the text layer of PDFs that already
+    # carry one, rather than add ours: no second overlay, no size growth.
+    skip_text_overlay = (
+        skip_text_overlay and path.suffix.lower() in PDF_EXT and pdf_has_text_layer(path)
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     # Which document outputs to write (empty/None -> all).
     wanted = _wanted_outputs(outputs)
@@ -342,15 +448,22 @@ def process_file(
     # block here for a minute before the first cancel check -- pages are rendered
     # lazily, one per loop, with a cancel check before each.
     total_pages = count_content_pages(path)
-    report(f"{total_pages} page(s) to transcribe", stage="load")
+    report(f"{total_pages} page(s) to {'open' if finished else 'transcribe'}", stage="load")
+    if finished and len(finished.pages) != total_pages:
+        raise ValueError(
+            f"The scan has {total_pages} page(s), but its .hocr file has "
+            f"{len(finished.pages)}. Do they belong together?"
+        )
 
     page_results: list[PageResult] = []
-    image_names: list[str] = []  # page PNGs -- internal scaffolding (preview + PDF)
+    image_names: list[str] = []  # page PNGs -- internal, for the correction screen
     pages = iter_pages(
         path,
-        preprocess=settings.preprocess,
+        preprocess=settings.preprocess and not finished,  # it helps the AI service, not people
         max_dimension=settings.max_dimension,
         pdf_dpi=settings.pdf_dpi,
+        stem=stem,
+        pdf_widths=[p.width for p in finished.pages] if finished else None,
     )
     i = 0
     try:
@@ -366,19 +479,29 @@ def process_file(
             except StopIteration:
                 break
             i += 1
-            page_results.append(
-                process_page(
+            if finished:
+                page = _finished_page(finished.pages[i - 1], loaded, settings)
+            else:
+                page = process_page(
                     loaded, provider, settings,
                     report=report, page_no=i, page_total=total_pages,
                     should_cancel=should_cancel,
                 )
-            )
-            # Always write the page PNG: it backs the Preview overlay and the
-            # searchable PDF. It is never offered as a download (derivative images
-            # are out of scope), but it lives in the per-job temp workspace.
+            # Positions in pixels of the user's scan, not of the smaller copy that
+            # is sent when a maximum image size is set.
+            page = page.resized(loaded.orig_width, loaded.orig_height)
+            page_results.append(page)
+            # Always write the page PNG: the correction screen shows it. It is
+            # never offered as a download (derivative images are out of scope),
+            # but it lives in the per-job temp workspace.
             png_name = f"{loaded.output_stem}.png"
-            loaded.image.save(out_dir / png_name)
+            loaded.image.save(out_dir / png_name, compress_level=1)  # temporary: quick, not small
             image_names.append(png_name)
+            # Its lines go beside it, so a person can correct them afterwards and
+            # the outputs can be written again without another API call.
+            for number, line in enumerate(page.lines, start=1):
+                line.id = number
+            save_page(out_dir, page)
             # A page counts as "done" (advancing the bar) once it's transcribed;
             # process_batch increments the global page counter on this stage.
             report(f"Page {i}/{total_pages} done", stage="page_done")
@@ -387,50 +510,111 @@ def process_file(
         pages.close()
 
     _labels = {"txt": "text", "hocr": "hOCR", "alto": "ALTO", "pdf": "searchable PDF"}
-    writing = [_labels[f] for f in ("txt", "hocr", "alto", "pdf") if f in wanted]
+    writing = [_labels[f] for f in OUTPUT_FORMATS if f in wanted]
     report(
         f"Writing outputs ({', '.join(writing)})…" if writing else "Finalizing…",
         stage="write",
     )
-    stem = path.stem
-    txt_name = hocr_name = alto_name = pdf_name = None  # set only for what we write
+    ocr_system = finished.ocr_system if finished else _ocr_system(settings)
+    names = write_outputs(
+        path, page_results, settings, out_dir, ocr_system=ocr_system,
+        outputs=wanted, skip_text_overlay=skip_text_overlay, stem=stem,
+    )
+    n_pages = len(page_results)
+    n_lines = sum(len(p.lines) for p in page_results)
+    report(f"Done — {n_pages} page(s), {n_lines} line(s)", stage="file_done")
+    return FileResult(
+        source_name=path.name,
+        stem=stem,
+        ocr_system=ocr_system,
+        keeps_own_text=skip_text_overlay,
+        n_pages=n_pages,
+        n_lines=n_lines,
+        txt_name=names.get("txt"),
+        hocr_name=names.get("hocr"),
+        alto_name=names.get("alto"),
+        pdf_name=names.get("pdf"),
+        image_names=image_names,
+        progress=[p.progress() for p in page_results],
+        token_usage=_provider_usage(provider) - usage_before,
+    )
+
+
+def _page_file(out_dir: Path, image_name: str) -> Path:
+    return out_dir / f"{Path(image_name).stem}.json"
+
+
+def write_whole(path: Path, text: str) -> None:
+    """Write a file completely or not at all, so that a full disk can't destroy
+    what it already held."""
+    partial = path.with_name(path.name + ".tmp")
+    try:
+        partial.write_text(text, "utf-8")
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def save_page(out_dir: Path, page: PageResult) -> None:
+    """Keep one page's lines beside its image. Internal, like the page images:
+    never offered as a download."""
+    write_whole(_page_file(out_dir, page.image_name), page.model_dump_json())
+
+
+def load_page(out_dir: Path, image_name: str) -> PageResult:
+    """Read back a page written by ``save_page``."""
+    return PageResult.model_validate_json(_page_file(out_dir, image_name).read_text("utf-8"))
+
+
+def write_outputs(
+    path: Path,
+    page_results: list[PageResult],
+    settings: Settings,
+    out_dir: Path,
+    *,
+    ocr_system: str,
+    outputs: Collection[str] | None = None,
+    skip_text_overlay: bool = False,
+    stem: str | None = None,
+) -> dict[str, str]:
+    """Write the chosen output files for one source file and return their names by
+    format. ``skip_text_overlay`` passes a PDF through as it is.
+
+    Makes no API call, so it also serves to write them again after a person has
+    corrected the pages. ``path`` can then be the searchable PDF written before,
+    whose text is replaced: much quicker than starting from the scan again."""
+    wanted = _wanted_outputs(outputs)
+    stem = stem or path.stem
+    names: dict[str, str] = {}
+    # A line someone has emptied while correcting has nothing to say.
+    page_results = [
+        p.model_copy(update={"lines": [l for l in p.lines if l.text.strip()]}) for p in page_results
+    ]
 
     if "txt" in wanted:
-        txt_name = f"{stem}.txt"
+        names["txt"] = f"{stem}.txt"
         txt = "\n\n".join(p.plain_text.strip() for p in page_results)
-        (out_dir / txt_name).write_text(txt, "utf-8")
-
-    content = settings.content_type or "handwriting"
-    if content == "text":
-        mode_label = "text"
-    else:
-        mode_label = f"{content}/{settings.mode}"
-        if settings.refine_word_boxes:
-            mode_label += "+wordboxes"
-    ocr_system = f"CursBreaker ({mode_label})"
+        (out_dir / names["txt"]).write_text(txt, "utf-8")
 
     if "hocr" in wanted:
-        hocr_name = f"{stem}.hocr"
-        (out_dir / hocr_name).write_bytes(
+        names["hocr"] = f"{stem}.hocr"
+        (out_dir / names["hocr"]).write_bytes(
             build_hocr(page_results, ocr_system=ocr_system, language=settings.language)
         )
 
     # ALTO XML carries the same line/word geometry as hOCR in the Library of
     # Congress's preservation format, for ALTO/METS-based repositories.
     if "alto" in wanted:
-        alto_name = f"{stem}.alto.xml"
-        (out_dir / alto_name).write_bytes(
+        names["alto"] = f"{stem}.alto.xml"
+        (out_dir / names["alto"]).write_bytes(
             build_alto(page_results, ocr_system=ocr_system, language=settings.language)
         )
 
     if "pdf" in wanted:
-        pdf_name = f"{stem}.pdf"
-        pdf_out = out_dir / pdf_name
+        names["pdf"] = f"{stem}.pdf"
+        pdf_out = out_dir / names["pdf"]
         if path.suffix.lower() in PDF_EXT:
-            if skip_text_overlay and pdf_has_text_layer(path):
-                # The source already carries a searchable text layer and the user
-                # opted (batch-wide) to keep it rather than add ours: pass the
-                # original through unchanged -- no second overlay, no size growth.
+            if skip_text_overlay:
                 shutil.copyfile(path, pdf_out)
             else:
                 # Overlay the text on the *original* PDF -- original image quality,
@@ -443,21 +627,7 @@ def process_file(
             write_searchable_pdf_from_images(
                 load_output_images(path, dpi=settings.pdf_dpi), page_results, pdf_out
             )
-
-    n_pages = len(page_results)
-    n_lines = sum(len(p.lines) for p in page_results)
-    report(f"Done — {n_pages} page(s), {n_lines} line(s)", stage="file_done")
-    return FileResult(
-        source_name=path.name,
-        n_pages=n_pages,
-        n_lines=n_lines,
-        txt_name=txt_name,
-        hocr_name=hocr_name,
-        alto_name=alto_name,
-        pdf_name=pdf_name,
-        image_names=image_names,
-        token_usage=_provider_usage(provider) - usage_before,
-    )
+    return names
 
 
 def _provider_usage(provider: TranscriptionProvider) -> TokenUsage:
@@ -467,6 +637,27 @@ def _provider_usage(provider: TranscriptionProvider) -> TokenUsage:
     if isinstance(usage, TokenUsage):
         return usage.model_copy()
     return TokenUsage()
+
+
+def _output_stems(paths: list[str | Path], page_counts: list[int] | None = None) -> list[str]:
+    """What to call each file's outputs: its own name, with ``_2``, ``_3``... where
+    that is taken, so that one file can't overwrite another. It can be taken by a
+    file of the same name from another folder, or by a page of a longer file
+    (``ledger_page_0001``)."""
+    counts = page_counts or [1] * len(paths)
+    stems = [""] * len(paths)
+    taken: set[str] = set()
+    for i in sorted(range(len(paths)), key=lambda i: counts[i] <= 1):  # longer files first
+        name = stem = Path(paths[i]).stem
+        n = 1
+        while name.lower() in taken:
+            n += 1
+            name = f"{stem}_{n}"
+        stems[i] = name
+        taken.add(name.lower())
+        if counts[i] > 1:
+            taken.update(page_stem(name, k).lower() for k in range(counts[i]))
+    return stems
 
 
 def process_batch(
@@ -481,6 +672,7 @@ def process_batch(
     on_disk_full: DiskFullHandler | None = None,
     outputs: Collection[str] | None = None,
     skip_text_overlay: bool = False,
+    finished: dict[Path, FinishedText] | None = None,
 ) -> list[FileResult]:
     """Transcribe each file, emitting a ``ProgressEvent`` per step to ``report``.
 
@@ -496,13 +688,15 @@ def process_batch(
     stops the batch cooperatively; files already finished keep their outputs.
     ``on_disk_full`` (if given) is called when a write fails for lack of disk
     space: it blocks until the user resumes (retry the file) or stops, so the
-    batch doesn't burn through the rest of the files saving nothing."""
+    batch doesn't burn through the rest of the files saving nothing. ``finished``
+    has the text of files that were transcribed before (see ``process_file``)."""
     results: list[FileResult] = []
     total = len(paths)
     state = {"done": 0}  # pages completed across the whole batch
     cancelled = False
     ended = False        # user chose "stop" at a disk-full pause: finish early
     budgeted = 0         # cumulative page budget of every file we've started
+    stems = _output_stems(paths, unit_counts)
 
     for idx, path in enumerate(paths):
         name = Path(path).name
@@ -533,6 +727,8 @@ def process_batch(
                         path, provider, settings, out_dir,
                         report=report_line, should_cancel=should_cancel,
                         outputs=outputs, skip_text_overlay=skip_text_overlay,
+                        stem=stems[idx],
+                        finished=finished.get(Path(path)) if finished else None,
                     )
                 )
             except JobCancelled:  # cancelled mid-file: drop the partial file, stop

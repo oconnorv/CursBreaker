@@ -9,9 +9,9 @@ in practice and the one AAA criterion that cannot be fully met.
 | Criterion | How it's met |
 |---|---|
 | **1.4.6 Contrast (Enhanced)** | Every text/UI colour pair clears **7:1** (4.5:1 for large text) in both the dark and light themes. Verified by computing the ratios from the actual CSS tokens in `tests/test_accessibility.py`. |
-| **1.4.9 Images of Text (No Exception)** | No images of text — the wordmark and icons are styled text/glyphs. |
-| **2.1.3 Keyboard (No Exception)** | All functionality uses native controls; full keyboard operation, visible focus ring, skip link. |
-| **2.2.3 No Timing** | No time limits on interaction. (The localhost server's idle auto-shutdown is a process-lifecycle safeguard, kept alive while the tab is open; it is not a limit on reading or completing a task.) |
+| **1.4.9 Images of Text (No Exception)** | No images of text — the wordmark and icons are styled text/glyphs. The correction screen shows the user's own scan, which is what the text is checked against; every line of it is there as text too. |
+| **2.1.3 Keyboard (No Exception)** | All functionality uses native controls; full keyboard operation, visible focus ring, skip link. On the correction screen everything can be done from the list of lines, and clicking the scan is a second way. A line's box is drawn with the arrow keys as well as by dragging or with two clicks (which also meets WCAG 2.2's 2.5.7, no dragging needed). |
+| **2.2.3 No Timing** | No time limits on interaction. (The localhost server's idle auto-shutdown is a process-lifecycle safeguard, kept alive while the tab is open; it is not a limit on reading or completing a task.) Corrections are saved as they are typed, and come back at the next start if they weren't downloaded. |
 | **2.3.3 Animation from Interactions** | All transitions are disabled under `prefers-reduced-motion`. |
 | **2.4.10 Section Headings** | Content is organised under real `h1`/`h2`/`h3` headings and landmark regions. |
 | **2.5.5 Target Size (Enhanced)** | All pointer targets are ≥ **44×44 px** (buttons, the remove ×, theme toggle, form fields, disclosure summaries). Native radios/checkboxes use the user-agent-control exception. |
@@ -21,7 +21,8 @@ in practice and the one AAA criterion that cannot be fully met.
 Also reinforced beyond the letter of the spec: status is never conveyed by
 colour alone (every state carries text **and** an icon/shape), which keeps the
 ok/warn signalling legible under red-green colour blindness and in forced-colors
-mode.
+mode. The same goes for the lines marked on the scan: one that needs a look is
+dashed as well as another colour, and says why in words.
 
 **Not applicable:** 1.2.6–1.2.9 and 1.4.7 (no audio or video), 2.4.8 Location
 (single page), 2.2.5 Re-authenticating (no login).

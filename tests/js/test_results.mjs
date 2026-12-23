@@ -1,6 +1,6 @@
 // Harness for app.js renderResults: there must be NO standalone page-PNG
 // download link (the re-rendered PNG is lower quality than the user's upload),
-// while the Preview button and the .pdf/.txt/.hocr links remain.
+// while the "Check & correct" button and the .pdf/.txt/.hocr links remain.
 // Run: node tests/js/test_results.mjs
 "use strict";
 import fs from "node:fs";
@@ -40,7 +40,7 @@ const sandbox = {
   document, localStorage: { getItem: () => null, setItem() {} },
   fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
   matchMedia: () => ({ matches: false }), console, navigator: { sendBeacon() {} },
-  setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0,
+  setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
   confirm: () => true, FormData: class { append() {} }, addEventListener() {},
 };
 sandbox.globalThis = sandbox; sandbox.window = sandbox;
@@ -58,9 +58,10 @@ const job = {
   results: [{
     source_name: "scan.tif", n_pages: 2, n_lines: 18, error: null,
     pdf: "/pdf", txt: "/txt", hocr: "/hocr", tokens: { total: 100, cost: null, calls: 1 },
-    images: [
-      { name: "scan_page_0001.png", download: "/dl/p1.png", preview: "/preview/p1" },
-      { name: "scan_page_0002.png", download: "/dl/p2.png", preview: "/preview/p2" },
+    undownloaded: true,
+    pages: [
+      { name: "scan_page_0001.png", url: "/pages/p1", lines: 10, checked: 4, doubts: 1 },
+      { name: "scan_page_0002.png", url: "/pages/p2", lines: 8, checked: 0, doubts: 0 },
     ],
   }],
 };
@@ -71,8 +72,12 @@ const anchors = created.filter((e) => e.tagName === "a");
 const buttons = created.filter((e) => e.tagName === "button");
 const resultDiv = created.find((e) => e.tagName === "div" && /class="links"/.test(e._html));
 
-check("a Preview button is created per page", buttons.filter((b) => /Preview/.test(b.textContent)).length === 2,
+check("one Check & correct button per file", buttons.filter((b) => b.textContent === "Check & correct").length === 1,
   buttons.map((b) => b.textContent).join("|"));
+const summary = created.find((e) => /checking/.test(e.className));
+check("the file says how far checking has got", !!summary
+  && summary.textContent === "4 of 18 lines checked · 1 line(s) to look at · corrections not downloaded yet",
+  summary && summary.textContent);
 check("NO page-PNG download link is created", anchors.filter((a) => /Page PNG|^PNG p/.test(a.textContent)).length === 0,
   anchors.map((a) => a.textContent).join("|"));
 check("no element mentions 'Page PNG'", !created.some((e) => /Page PNG|PNG p\d/.test(e.textContent || "")),
@@ -89,7 +94,7 @@ sandbox.renderResults("job456", {
   results: [{
     source_name: "only.tif", n_pages: 2, n_lines: 18, error: null,
     pdf: null, txt: null, alto: null, hocr: "/hocr",  // only hOCR produced
-    tokens: { total: 0, cost: null, calls: 0 }, images: [],
+    tokens: { total: 0, cost: null, calls: 0 }, pages: [],
   }],
 });
 // One format -> no redundant picker: the type fieldset is hidden, just the button.
@@ -111,7 +116,7 @@ sandbox.renderResults("job789", {
   results: [{
     source_name: "two.tif", n_pages: 1, n_lines: 4, error: null,
     pdf: "/pdf", txt: null, alto: null, hocr: "/hocr",  // hOCR + PDF produced
-    tokens: { total: 0, cost: null, calls: 0 }, images: [],
+    tokens: { total: 0, cost: null, calls: 0 }, pages: [],
   }],
 });
 check("multi-format: type picker shown", document.getElementById("dl-types-fieldset").hidden === false);

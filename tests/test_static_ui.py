@@ -6,8 +6,11 @@ inside a fixed-size box instead of growing an unbounded tower of per-file cards
 that pushes the Transcribe / Estimate buttons and the progress bar far below the
 fold. This mirrors the activity log under the progress bar.
 """
+import re
+
 from fastapi.testclient import TestClient
 
+from cursbreaker.images import SUPPORTED_EXT
 from cursbreaker.server import app
 
 client = TestClient(app)
@@ -131,3 +134,22 @@ def test_hidden_attribute_is_authoritative():
     `el.hidden = true` -- Clear batch, Cancel -- would leave it on screen. This
     rule keeps the reset visually correct."""
     assert "[hidden] { display: none !important; }" in _css()
+
+
+def test_finished_files_can_be_chosen_for_correction():
+    """Correcting often happens long after transcribing, and by someone else. All it
+    takes is the scan and its .hocr file, chosen together in one go."""
+    html = client.get("/").text
+    assert 'id="open-finished"' in html
+    chooser = re.search(r'<input[^>]*id="finished-input"[^>]*>', html).group(0)
+    assert " multiple " in chooser
+    accepted = re.search(r'accept="([^"]*)"', chooser).group(1).split(",")
+    assert set(accepted) == SUPPORTED_EXT | {".hocr"}
+
+
+def test_every_element_the_correction_screen_uses_exists():
+    html, js = client.get("/").text, client.get("/static/review.js").text
+    used = set(re.findall(r'\$\("(review[\w-]*)"\)', js))
+    assert len(used) > 15
+    for element in used:
+        assert f'id="{element}"' in html + js, element

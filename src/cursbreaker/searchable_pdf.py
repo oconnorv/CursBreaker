@@ -14,111 +14,148 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shutil
 from pathlib import Path
 
-import fitz
+import pymupdf
 
-from .hocr import split_line_into_words
+from .hocr import runs_right_to_left, word_boxes_for_line
 from .models import PageResult
 
 _FONT_NAME = "cb-uni"
 _FONT_PATH = Path(__file__).parent / "fonts" / "DejaVuSans.ttf"
-_TEXTWRITER_FONT: fitz.Font | None = None
+_FONT: pymupdf.Font | None = None
 
 
-def _overlay_font() -> fitz.Font:
-    """The bundled Unicode font as a reusable ``fitz.Font`` for ``TextWriter``,
-    parsed once and shared across pages/documents. Falls back to PyMuPDF's
-    built-in Helvetica if the file is somehow missing."""
-    global _TEXTWRITER_FONT
-    if _TEXTWRITER_FONT is None:
+def _overlay_font() -> pymupdf.Font:
+    """The bundled Unicode font, parsed once and shared across pages and
+    documents. Falls back to PyMuPDF's built-in Helvetica if the file is somehow
+    missing."""
+    global _FONT
+    if _FONT is None:
         try:
-            _TEXTWRITER_FONT = fitz.Font(fontfile=str(_FONT_PATH))
+            _FONT = pymupdf.Font(fontfile=str(_FONT_PATH))
         except Exception:
-            _TEXTWRITER_FONT = fitz.Font("helv")
-    return _TEXTWRITER_FONT
-
-
-def _register_overlay_font(page) -> str:
-    """Make the bundled Unicode font available on this page (for the per-word
-    ``insert_text`` fallback), falling back to Helvetica if the file is missing."""
-    if _FONT_PATH.is_file():
-        try:
-            page.insert_font(fontname=_FONT_NAME, fontfile=str(_FONT_PATH))
-            return _FONT_NAME
-        except Exception:
-            pass
-    return "helv"
+            _FONT = pymupdf.Font("helv")
+    return _FONT
 
 
 def _iter_overlay_words(page_result: PageResult):
-    """Yield ``(word, box)`` for every non-empty word box on the page. Prefer real
-    per-word data (e.g. Tesseract) when present, so selection/search land on the
-    actual word boxes; otherwise split each line box proportionally (the only
-    option for Gemini-sourced lines)."""
+    """Yield ``(word, box)`` for every word on the page, from the same source as
+    hOCR and ALTO so all three put a word in the same place."""
     for line in page_result.lines:
-        if line.words:
-            items = [(w.text, w.box) for w in line.words]
-        else:
-            items = split_line_into_words(line.text, line.box)
-        for word, wbox in items:
-            if wbox.x1 > wbox.x0 and wbox.y1 > wbox.y0:
-                yield word, wbox
+        for word, box, _ in word_boxes_for_line(line):
+            if box.x1 > box.x0 and box.y1 > box.y0:
+                yield word, box
 
 
 def _overlay_text(pdf_page, page_result: PageResult) -> None:
     """Lay the invisible (``render_mode=3``) OCR text onto an open PDF page.
 
     Box coordinates are in the OCR image's pixel space (the upright render the
-    model saw); we scale them to the page's displayed size. On an unrotated page
-    all words are written with a single ``TextWriter`` -- one content stream for
-    the whole page. The previous approach called ``insert_text`` once per word,
-    which emitted a separate PDF text object per word (hundreds on a dense page)
-    and bloated a text-heavy document by ~50x.
+    model saw); we scale them to the page's displayed size, then map them through
+    the derotation matrix for pages stored with a rotation (placement verified
+    for 90/180/270).
 
-    Rotated pages (and the rare case where ``TextWriter`` rejects some input)
-    fall back to per-word ``insert_text``, mapping each point from displayed ->
-    unrotated coordinates via the derotation matrix and passing the page rotation
-    -- placement verified for 90/180/270. A trailing space after each word keeps
-    tightly packed boxes from merging ("the cat" -> "thecat") on extraction."""
+    What a PDF viewer highlights is the font's rectangle around the word, not our
+    box. So each word is sized to make that rectangle exactly as tall as its box
+    and stretched to be exactly as wide: search and selection then cover the
+    handwritten word, however widely it was written. A trailing space after each
+    word keeps tightly packed boxes from merging ("the cat" -> "thecat") on
+    extraction.
+
+    Everything goes into one content stream per page. A stream per word, hundreds
+    on a dense page, once bloated a text-heavy document by ~50x."""
     rect = pdf_page.rect  # displayed size, with any rotation already applied
     if not page_result.width or not page_result.height:
         return
     sx = rect.width / page_result.width
     sy = rect.height / page_result.height
     rot = pdf_page.rotation
-
-    if rot == 0:
-        try:
-            tw = fitz.TextWriter(rect)
-            font = _overlay_font()
-            wrote = False
-            for word, wbox in _iter_overlay_words(page_result):
-                fontsize = max(1.0, (wbox.y1 - wbox.y0) * sy * 0.7)
-                # Baseline at the box's bottom-left (top-left origin).
-                tw.append(
-                    fitz.Point(wbox.x0 * sx, wbox.y1 * sy), word + " ",
-                    font=font, fontsize=fontsize,
-                )
-                wrote = True
-            if wrote:
-                tw.write_text(pdf_page, render_mode=3)
-            return
-        except Exception:
-            # TextWriter can reject unusual input; nothing is committed to the
-            # page until write_text(), so fall through and lay it down per-word.
-            pass
-
     derot = pdf_page.derotation_matrix
-    font = _register_overlay_font(pdf_page)
-    for word, wbox in _iter_overlay_words(page_result):
-        fontsize = max(1.0, (wbox.y1 - wbox.y0) * sy * 0.7)
-        point = fitz.Point(wbox.x0 * sx, wbox.y1 * sy) * derot
-        pdf_page.insert_text(
-            point, word + " ",
-            fontsize=fontsize, fontname=font, render_mode=3, rotate=rot,
+    font = _overlay_font()
+    if _FONT_PATH.is_file():
+        name = _FONT_NAME
+        pdf_page.insert_font(fontname=name, fontfile=str(_FONT_PATH))
+    else:
+        name = "helv"
+
+    shape = pdf_page.new_shape()
+    other_scripts = []
+    for word, box in _iter_overlay_words(page_result):
+        if not all(font.has_glyph(ord(c)) for c in word):
+            other_scripts.append((word, box))
+            continue
+        size = (box.y1 - box.y0) * sy / (font.ascender - font.descender)
+        natural = font.text_length(word, size)
+        if size <= 0 or natural <= 0:
+            continue
+        stretch = (box.x1 - box.x0) * sx / natural
+        # The baseline, high enough above the box's bottom to leave room for tails.
+        point = pymupdf.Point(box.x0 * sx, box.y1 * sy + font.descender * size) * derot
+        along = pymupdf.Matrix(stretch, 1) if rot in (0, 180) else pymupdf.Matrix(1, stretch)
+        # PDF text is stored in the order it's seen, left to right.
+        seen = word[::-1] if runs_right_to_left(word) else word
+        shape.insert_text(
+            point, seen + " ", fontsize=size, fontname=name,
+            render_mode=3, rotate=rot, morph=(point, along),
         )
+    shape.commit()
+    if other_scripts:
+        _overlay_other_scripts(pdf_page, other_scripts, sx, sy)
+
+
+def _overlay_other_scripts(pdf_page, items, sx: float, sy: float) -> None:
+    """Words in scripts the bundled font lacks (Chinese, Japanese, Korean, Hindi
+    ...). PyMuPDF's ``TextWriter`` finds a font that has them, but can't stretch
+    words one by one, so these are only sized to fit inside their box."""
+    font = _overlay_font()
+    # TextWriter lays text out on an unrotated page; turn the finished layer.
+    rotation, derot = pdf_page.rotation, pdf_page.derotation_matrix
+    pdf_page.set_rotation(0)
+    try:
+        writer = pymupdf.TextWriter(pdf_page.rect)
+        for word, box in items:
+            width, height = (box.x1 - box.x0) * sx, (box.y1 - box.y0) * sy
+            size = max(1.0, min(width / max(0.1, font.text_length(word, 1)), height))
+            baseline = (box.y0 + box.y1) / 2 * sy + 0.35 * size
+            writer.append(
+                pymupdf.Point(box.x0 * sx, baseline), word + " ", font=font, fontsize=size
+            )
+        writer.write_text(
+            pdf_page, render_mode=3,
+            matrix=writer.ctm * derot * writer.ictm if rotation else None,
+        )
+    finally:
+        pdf_page.set_rotation(rotation)
+
+
+_TEXT_ONLY = {b"q", b"Q", b"BT", b"ET", b"cm", b"Tm", b"Tf", b"Tr", b"TJ", b"w", b"M"}
+
+
+def _is_text_layer(stream: bytes) -> bool:
+    """True for a content stream that does nothing but write invisible text. That
+    is how this module, in every version, adds its text to a page."""
+    bare = re.sub(rb"<[0-9A-Fa-f]*>|/\S+", b"", stream)  # without the text and the names
+    texts = bare.split(b"BT")[1:]
+    return (
+        bool(texts)
+        and set(re.findall(rb"[A-Za-z]+", bare)) <= _TEXT_ONLY
+        and set(re.findall(rb"(\S+) Tr\b", bare)) == {b"3"}
+        and all(b"3 Tr" in text.partition(b"TJ")[0] for text in texts)
+    )
+
+
+def _drop_text_layer(pdf_page) -> None:
+    """Take off the text an earlier run or an earlier round of corrections laid
+    over the page, so that the new text replaces it."""
+    doc = pdf_page.parent
+    streams = pdf_page.get_contents()
+    keep = [x for x in streams if not _is_text_layer(doc.xref_stream(x))]
+    if len(keep) < len(streams):
+        refs = " ".join(f"{x} 0 R" for x in keep)
+        doc.xref_set_key(pdf_page.xref, "Contents", f"[{refs}]")
 
 
 def write_searchable_pdf_over_source(
@@ -128,6 +165,9 @@ def write_searchable_pdf_over_source(
     copy of the original PDF, preserving its images/vectors, page sizes and
     orientation exactly -- no re-rasterization, so the user keeps their original
     image quality. ``pages[i]`` corresponds to source page ``i``.
+
+    A text layer that CursBreaker added before is replaced. So this also puts
+    corrections into a finished PDF, in place: ``out_path`` may be the source.
 
     The text layer is *appended* to a byte-for-byte copy of the source with an
     incremental save: PyMuPDF writes only the new overlay objects (a few KB per
@@ -142,39 +182,42 @@ def write_searchable_pdf_over_source(
     src_pdf_path = Path(src_pdf_path)
     out_path = Path(out_path)
     # Validate against the source before creating any output file.
-    with fitz.open(str(src_pdf_path)) as src:
+    with pymupdf.open(str(src_pdf_path)) as src:
         if len(pages) > src.page_count:
             raise ValueError("more OCR pages than the source PDF has")
     # Copy first, then open the copy: an incremental save can only append to a
     # file that already holds the original, and this keeps the source read-only.
-    shutil.copyfile(src_pdf_path, out_path)
-    doc = fitz.open(str(out_path))
-    tmp = None
+    # The copy takes the output's name only once it is complete and closed (on
+    # Windows an open file can't be replaced), so a full disk leaves no half file.
+    copy = out_path.with_name(out_path.name + ".tmp")
+    full = out_path.with_name(out_path.name + ".full.tmp")
+    finished = copy
     try:
-        for i, page_result in enumerate(pages):
-            _overlay_text(doc[i], page_result)
-        try:
-            # Append only our new objects to the copied original; deflate
-            # compresses the added text streams. Existing page images are
-            # untouched (not re-encoded).
-            doc.save(
-                str(out_path),
-                incremental=True,
-                encryption=fitz.PDF_ENCRYPT_KEEP,
-                deflate=True,
-            )
-        except Exception:
-            # Some inputs can't be saved incrementally (e.g. a PDF PyMuPDF had to
-            # repair on open). Full-save to a sibling temp file and swap it in
-            # after closing -- a full save streams to the file, so still no
-            # whole-document blob in memory, and closing first lets the replace
-            # succeed on Windows, where an open file can't be replaced.
-            tmp = out_path.with_name(out_path.name + ".tmp")
-            doc.save(str(tmp), garbage=3, deflate=True)
+        shutil.copyfile(src_pdf_path, copy)
+        with pymupdf.open(str(copy), filetype="pdf") as doc:
+            for i, page_result in enumerate(pages):
+                _drop_text_layer(doc[i])
+                _overlay_text(doc[i], page_result)
+            try:
+                # Append only our new objects to the copied original; deflate
+                # compresses the added text streams. Existing page images are
+                # untouched (not re-encoded).
+                doc.save(
+                    str(copy),
+                    incremental=True,
+                    encryption=pymupdf.PDF_ENCRYPT_KEEP,
+                    deflate=True,
+                )
+            except Exception:
+                # Some inputs can't be saved incrementally (e.g. a PDF PyMuPDF had
+                # to repair on open). A full save streams to the file, so there is
+                # still no whole-document blob in memory.
+                doc.save(str(full), garbage=3, deflate=True)
+                finished = full
+        os.replace(finished, out_path)
     finally:
-        doc.close()
-    if tmp is not None:
-        os.replace(tmp, out_path)
+        copy.unlink(missing_ok=True)
+        full.unlink(missing_ok=True)
 
 
 def write_searchable_pdf_from_images(
@@ -187,19 +230,20 @@ def write_searchable_pdf_from_images(
     losslessly -- never the downscaled/enhanced OCR render."""
     if len(images) != len(pages):
         raise ValueError("images and pages must have the same length")
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for spec, page_result in zip(images, pages):
             w, h = spec.width, spec.height
             page = doc.new_page(width=w, height=h)
-            rect = fitz.Rect(0, 0, w, h)
+            rect = pymupdf.Rect(0, 0, w, h)
             if spec.data is not None:
                 # Embed the original encoded bytes as-is (JPEG -> DCTDecode, exact);
                 # rotate reproduces the source's EXIF orientation.
                 page.insert_image(rect, stream=spec.data, rotate=spec.rotate)
             else:
                 buf = io.BytesIO()
-                spec.image.save(buf, format="PNG")  # lossless: original pixels kept
+                # Lossless: original pixels kept. The PDF compresses them itself.
+                spec.image.save(buf, format="PNG", compress_level=1)
                 page.insert_image(rect, stream=buf.getvalue())
             _overlay_text(page, page_result)
         doc.save(str(out_path), deflate=True)

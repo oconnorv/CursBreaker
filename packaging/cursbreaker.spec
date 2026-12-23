@@ -2,7 +2,8 @@
 """Cross-platform PyInstaller spec. Build with: pyinstaller packaging/cursbreaker.spec
 
 It encodes:
-  1. Bundle the static web UI under ``cursbreaker/static`` so the server finds it.
+  1. Bundle the static web UI under ``cursbreaker/static`` so the server finds it,
+     and the font for the searchable PDFs' text under ``cursbreaker/fonts``.
   2. Collect uvicorn/fastapi/google-genai submodules PyInstaller's analysis misses.
   3. Bundle the Tesseract engine + language packs so end users need no separate,
      admin-requiring install. The runtime resolver (``tesseract_client.py``) looks
@@ -28,7 +29,10 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("../src/cursbreaker/static", "cursbreaker/static")]
+datas = [
+    ("../src/cursbreaker/static", "cursbreaker/static"),
+    ("../src/cursbreaker/fonts", "cursbreaker/fonts"),
+]
 binaries = []
 hiddenimports = collect_submodules("uvicorn")
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CursBreaker</title>
-  <link rel="stylesheet" href="/static/styles.css?v=36" />
+  <link rel="stylesheet" href="/static/styles.css?v=37" />
   <link rel="icon" type="image/png" href="/static/favicon.png" />
   <script>
     /* Apply the saved theme before first paint so light-theme users see no flash. */
@@ -93,7 +93,7 @@
             <legend>Transcription mode <span class="muted">(handwriting flow)</span></legend>
             <label class="radio"><input type="radio" name="mode" value="two_pass" /> <b>Two-pass</b> &mdash; best accuracy (transcribe, then locate). ~2&times; API cost.</label>
             <label class="radio"><input type="radio" name="mode" value="one_pass" /> <b>One-pass</b> &mdash; faster &amp; cheaper (text + boxes in one call).</label>
-            <label class="radio"><input type="checkbox" id="refine_word_boxes" /> <b>Refine word positions with Tesseract</b> &mdash; keeps the AI service's transcription as the text; uses Tesseract only to place words more precisely where they agree. Needs Tesseract; improves word location, never the wording.</label>
+            <label class="radio"><input type="checkbox" id="refine_word_boxes" /> <b>Refine word positions with Tesseract</b> &mdash; gives printed words tighter boxes. It makes no difference to handwriting and never changes the wording. Needs Tesseract, and takes a few seconds more per page.</label>
           </fieldset>
 
           <label class="field">
@@ -152,6 +152,14 @@
           <button id="add-path" class="btn" type="button">Add from path</button>
         </div>
         <p class="hint">Click <b>Browse&hellip;</b> to pick a folder on this computer, or paste a path. Files are read in place &mdash; not copied or modified.</p>
+      </div>
+
+      <!-- Correcting later: the hOCR file holds the text and its places on the
+           page, so together with the scan it is all the correction screen needs. -->
+      <div class="path-add">
+        <button id="open-finished" class="btn" type="button">Correct finished files&hellip;</button>
+        <input type="file" id="finished-input" multiple accept=".hocr,.tif,.tiff,.jpg,.jpeg,.png,.gif,.pdf" hidden />
+        <p class="hint">Transcribed something earlier? Choose the scan together with its .hocr file to correct it now. No AI service is used, so this is free.</p>
       </div>
 
       <!-- role="list" is explicit: list-style:none drops the implicit list
@@ -246,19 +254,53 @@
       <!-- Download problems (e.g. "not enough disk space to build the zip") land
            here instead of failing silently; role=alert so it's announced. -->
       <p id="download-note" class="dl-note" role="alert" hidden></p>
+      <p id="download-progress" class="muted" role="status"></p>
+      <p id="results-restored" class="key-info" hidden>These are from last time: you corrected them but didn't download them. Download them now, or carry on correcting.</p>
       <p id="results-tokens" class="muted token-text" hidden></p>
       <div id="results"></div>
     </section>
     </div>
   </main>
 
-  <dialog id="modal" class="modal" aria-labelledby="modal-title">
-    <div class="modal-inner">
-      <div class="modal-head">
-        <h2 id="modal-title" class="modal-title"></h2>
-        <button id="modal-close" class="btn small" type="button">Close</button>
+  <!-- Correction screen, run by review.js: the scan on one side and, on the
+       other, each line's piece of the scan above its text. The scan is a second
+       way to see and pick lines; everything can be done from the list. -->
+  <dialog id="review" class="review" aria-labelledby="review-title">
+    <div class="review-head">
+      <h2 id="review-title" class="modal-title"></h2>
+      <div id="review-turn" class="review-turn">
+        <button id="review-prev" class="btn small" type="button">Previous page</button>
+        <select id="review-page" aria-label="Page"></select>
+        <button id="review-next" class="btn small" type="button">Next page</button>
       </div>
-      <div class="modal-body"><img id="modal-img" alt="" /></div>
+      <span id="review-progress" class="muted"></span>
+      <span class="review-saved">
+        <span id="review-saving" aria-hidden="true" hidden>Saving&hellip;</span>
+        <span id="review-status" role="status"></span>
+      </span>
+      <button id="review-close" class="btn small primary" type="button">Done</button>
+    </div>
+    <div class="review-body">
+      <div class="review-scan">
+        <p id="review-help" class="review-bar">Type to correct a line. When it is right, press Enter: that marks it checked and goes to the next. Every download from then on has your corrections.</p>
+        <p id="review-draw-help" class="review-bar" hidden>
+          <span>Drag a box around the line's writing, or click two opposite corners. By keyboard: arrow keys move the box, Shift and an arrow key resizes it, Enter keeps it, Escape cancels.</span>
+          <button id="review-draw-cancel" class="btn small" type="button">Cancel</button></p>
+        <div class="review-zoom">
+          <button id="review-zoom-out" class="btn small" type="button" aria-label="Make the scan smaller">&minus;</button>
+          <button id="review-zoom-in" class="btn small" type="button" aria-label="Make the scan larger">+</button>
+        </div>
+        <div id="review-pane" class="review-pane" tabindex="0" role="group" aria-label="Scan of the page" aria-describedby="review-draw-help">
+          <svg id="review-sheet" class="review-sheet"></svg>
+        </div>
+      </div>
+      <div class="review-text">
+        <div class="review-bar"></div>  <!-- where the current line's tools show -->
+        <div class="review-list">
+        <ol id="review-lines" class="review-lines" role="list" aria-label="Lines of the page"></ol>
+        <button id="review-add" class="btn small" type="button">Add a line at the end</button>
+        </div>
+      </div>
     </div>
   </dialog>
 
@@ -318,6 +360,7 @@
     <a href="https://github.com/oconnorv/CursBreaker" target="_blank" rel="noopener noreferrer">GitHub</a>.
   </footer>
 
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/app.js?v=39"></script>
+  <script src="/static/review.js?v=1"></script>
 </body>
 </html>

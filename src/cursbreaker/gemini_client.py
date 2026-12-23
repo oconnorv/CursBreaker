@@ -19,7 +19,6 @@ aliases kept because they are this module's long-standing vocabulary.
 
 from __future__ import annotations
 
-import json
 import sys
 import time
 from typing import Protocol
@@ -32,8 +31,8 @@ from .providers import (
     is_auth_error as _is_auth_error,
     is_model_unavailable as _is_model_unavailable,
     is_transient as _is_transient,
+    lines_from_json_text,
     short_error as _short_error,
-    strip_code_fence as _strip_code_fence,
 )
 
 def _catalogued_models() -> list[str]:
@@ -78,6 +77,10 @@ class TranscriptionProvider(Protocol):
     # Running total of tokens this provider has spent (input/output/thinking/
     # calls). The pipeline snapshots deltas per file; the server reads it live.
     usage: TokenUsage
+
+    # Whether the last answer ended before it was finished, nearly always because
+    # it reached the output limit. What it does hold is good; the rest is missing.
+    stopped_early: bool
 
     def count_input_tokens(
         self, image_png: bytes, mime: str = "image/png"
@@ -184,6 +187,7 @@ class GeminiProvider:
         # Running token total across every billed call (input/output/thinking/
         # calls). Read live by the server for the in-progress token counter.
         self.usage = TokenUsage()
+        self.stopped_early = False
 
     # -- public API ---------------------------------------------------------
 
@@ -328,6 +332,7 @@ class GeminiProvider:
                 self.usage.add_response(getattr(resp, "usage_metadata", None))
                 if model not in self.models_used:
                     self.models_used.append(model)
+                self.stopped_early = _stopped_early(resp)
                 return resp
             except Exception as exc:
                 if attempt >= _MAX_RETRIES or not _is_transient(exc):
@@ -382,6 +387,12 @@ class GeminiProvider:
         return getattr(types.MediaResolution, attr, None)
 
 
+def _stopped_early(resp) -> bool:
+    first = (getattr(resp, "candidates", None) or [None])[0]
+    reason = getattr(first, "finish_reason", None)
+    return getattr(reason, "value", reason) not in (None, "STOP", "FINISH_REASON_UNSPECIFIED")
+
+
 def _parse_lineboxes(resp) -> list[LineBox]:
     parsed = getattr(resp, "parsed", None)
     if parsed:
@@ -393,16 +404,9 @@ def _parse_lineboxes(resp) -> list[LineBox]:
                 out.append(LineBox(**item))
         if out:
             return out
-    # Fallback: parse the raw text as JSON.
-    text = (getattr(resp, "text", "") or "").strip()
-    if not text:
-        return []
-    text = _strip_code_fence(text)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return []
-    return [LineBox(**d) for d in data if isinstance(d, dict)]
+    # The SDK leaves ``parsed`` empty when the reply isn't the JSON it expects, as
+    # when it was cut off.
+    return lines_from_json_text(getattr(resp, "text", "") or "")
 
 
 class MockProvider:
@@ -420,6 +424,7 @@ class MockProvider:
     def __init__(self):
         # Makes no real API call, so nothing is billed; the counter stays at zero.
         self.usage = TokenUsage()
+        self.stopped_early = False
 
     def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str:
         return "\n".join(self._LINES)

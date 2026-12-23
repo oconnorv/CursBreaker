@@ -66,7 +66,8 @@ class Settings(BaseModel):
     # Gemini transcription using Tesseract's real word boxes -- adopted only
     # where Tesseract's text agrees with Gemini's. Tesseract text is never
     # emitted, so this improves word location without ever changing what was
-    # transcribed. Off by default (adds local OCR work; needs Tesseract).
+    # transcribed. Off by default (adds local OCR work; needs Tesseract), and only
+    # worth it for print: it can't read enough handwriting to matter there.
     refine_word_boxes: bool = False
     tesseract_language: str = "eng"  # any 3-letter code installed locally
     # Optional explicit path to the tesseract binary. "" = auto-detect (bundled

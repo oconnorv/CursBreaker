@@ -21,7 +21,8 @@ function announce(msg) {
 
 async function api(method, url, body) {
   const opts = { method, headers: {} };
-  if (body !== undefined) {
+  if (body instanceof FormData) opts.body = body;
+  else if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
@@ -557,11 +558,11 @@ async function clearBatch() {
   if (jobRunning()) return;  // guarded by the disabled button too
   const hadResults = !$("results-card").hidden;
   const ok = confirm(
-    hadResults
+    (undownloaded() ? LOSING_CORRECTIONS : "") + (hadResults
       ? "Clear this batch and its results?\n\nFiles you've already downloaded are "
         + "kept. Staged files and the generated outputs are removed from the server."
       : "Clear the staged files?\n\nThey're removed from the server. Your original "
-        + "files on disk are left untouched."
+        + "files on disk are left untouched.")
   );
   if (!ok) return;
   let freed = "";
@@ -578,6 +579,7 @@ async function clearBatch() {
   $("progress-card").hidden = true;
   $("results-card").hidden = true;
   $("results").innerHTML = "";
+  shownResults = [];
   const rt = $("results-tokens"); if (rt) { rt.hidden = true; rt.textContent = ""; }
   const dn = $("download-note"); if (dn) { dn.hidden = true; dn.textContent = ""; }
   const tt = $("token-text"); if (tt) tt.textContent = "";
@@ -700,8 +702,31 @@ function selectedOutputs() {
   return OUTPUT_FORMAT_IDS.filter((t) => { const el = $("out-" + t); return el && el.checked; });
 }
 
+const LOSING_CORRECTIONS =
+  "The corrections you made to these results haven't been downloaded.\n\n";
+
 async function transcribe() {
   if (!staged.length) return;
+  if (undownloaded() && !confirm(LOSING_CORRECTIONS + "Start a new batch without them?")) return;
+  await startJob("/api/process", {
+    file_ids: staged.map((f) => f.id),
+    outputs: selectedOutputs(),
+    skip_existing_text_overlay: skipOverlayActive(),
+  });
+}
+
+// Scans together with the .hocr files made from them earlier: bring their text
+// back so that it can be corrected.
+async function openFinished(files) {
+  if (!files.length || jobRunning()) return;
+  if (undownloaded() && !confirm(LOSING_CORRECTIONS + "Open other files without them?")) return;
+  const form = new FormData();
+  for (const f of files) form.append("files", f, f.name);
+  await startJob("/api/open", form);
+}
+
+// Clear the last run off the page and follow the one this request starts.
+async function startJob(url, body) {
   // Drop any leftover error (e.g. a prior "no API key") so it can't linger
   // through this run.
   $("action-note").textContent = stagedStatus();
@@ -722,22 +747,38 @@ async function transcribe() {
   $("progress").setAttribute("aria-valuenow", "0");
   $("results-card").hidden = true;
   $("results").innerHTML = "";
+  shownResults = [];
   try {
-    const { job_id } = await api("POST", "/api/process", {
-      file_ids: staged.map((f) => f.id),
-      outputs: selectedOutputs(),
-      skip_existing_text_overlay: skipOverlayActive(),
-    });
-    activeJobId = job_id;
-    const cancel = $("cancel-job");
-    if (cancel) { cancel.hidden = false; cancel.disabled = false; cancel.textContent = "Cancel"; }
-    $("progress-card").hidden = false;
-    updateClearButton();  // now a job is running -> shown but disabled
-    pollJob(job_id);
+    const { job_id, left_out = [] } = await api("POST", url, body);
+    if (left_out.length) $("action-note").textContent =
+      `Left out, because the scan or its .hocr file is missing: ${left_out.join(", ")}.`;
+    followJob(job_id);
   } catch (e) {
     $("action-note").textContent = "Error: " + e.message;
-    $("transcribe").disabled = false;
+    $("transcribe").disabled = $("estimate").disabled = staged.length === 0;
   }
+}
+
+function followJob(jobId) {
+  activeJobId = jobId;
+  const cancel = $("cancel-job");
+  if (cancel) { cancel.hidden = false; cancel.disabled = false; cancel.textContent = "Cancel"; }
+  $("progress-card").hidden = false;
+  updateClearButton();  // now a job is running -> shown but disabled
+  pollJob(jobId);
+}
+
+// After a reload, or a restart that brought back corrections: show the last job
+// again, or carry on following it.
+async function resumeSession() {
+  try {
+    const { job_id } = await api("GET", "/api/session");
+    if (!job_id) return;
+    const job = await api("GET", `/api/jobs/${job_id}`);
+    if (job.status === "running") followJob(job_id);
+    else if (job.results.length) renderResults(job_id, job);
+    updateClearButton();
+  } catch (e) { /* nothing to go back to */ }
 }
 
 async function cancelJob() {
@@ -886,12 +927,11 @@ function pollJob(jobId) {
       activeJobId = null;
       const cancel = $("cancel-job");
       if (cancel) { cancel.hidden = true; cancel.disabled = false; cancel.textContent = "Cancel"; }
-      $("transcribe").disabled = false;
-      $("estimate").disabled = staged.length === 0;
+      $("transcribe").disabled = $("estimate").disabled = staged.length === 0;
       // Show whatever finished — completed files remain downloadable on cancel
       // and on a disk-full stop.
       if (job.status === "done") {
-        announce(`Transcription complete — ${(job.results || []).length} file(s) ready to download.`);
+        announce(`Done — ${(job.results || []).length} file(s) ready to download.`);
       } else if (job.status === "cancelled") {
         announce(`Transcription cancelled — ${(job.results || []).length} file(s) completed.`);
       } else if (job.status === "stopped") {
@@ -945,32 +985,68 @@ function setDownloadNote(msg) {
 function triggerDownload(url) {
   const a = document.createElement("a");
   a.href = url;
+  a.download = "";  // the server names it; without this, "Leave page?" can come up first
   a.rel = "noopener";
   (document.body || document.documentElement).appendChild(a);
   a.click();
   a.remove();
 }
 
+// Have the server get a download ready before starting it: corrections go into
+// the files at this point, and a problem (no room for the zip, a scan that has
+// moved) can be shown here instead of failing silently. `results` are the files
+// it covers.
+async function download(url, results) {
+  setDownloadNote("");
+  const slow = setTimeout(() => announceDownload("Putting your corrections into the files…"), 600);
+  try {
+    await api("GET", url + (url.includes("?") ? "&" : "?") + "probe=1");
+    triggerDownload(url);
+    for (const r of results) r.undownloaded = false;
+  } catch (e) {
+    setDownloadNote(e.message || "Couldn't prepare the download.");
+  } finally {
+    clearTimeout(slow);
+    announceDownload("");
+  }
+}
+
+function announceDownload(msg) {
+  const el = $("download-progress");
+  if (el) el.textContent = msg;
+}
+
+// How far checking a file has got: "12 of 36 lines checked · 2 to look at".
+function checkingSummary(result) {
+  const sum = (key) => (result.pages || []).reduce((n, p) => n + p[key], 0);
+  return [
+    sum("checked") ? `${sum("checked")} of ${sum("lines")} lines checked` : "",
+    sum("doubts") ? `${sum("doubts")} line(s) to look at` : "",
+    result.undownloaded ? "corrections not downloaded yet" : "",
+  ].filter(Boolean).join(" · ");
+}
+
+let shownResults = [];  // the results on screen
+const undownloaded = () => shownResults.some((r) => r.undownloaded);
+
 function renderResults(jobId, job) {
   $("results-card").hidden = false;
+  $("results-restored").hidden = !job.restored;
+  shownResults = job.results || [];
+  const summaries = [];
+  const showSummaries = () => summaries.forEach(([el, r]) => { el.textContent = checkingSummary(r); });
   const dlSel = $("dl-selected");
   if (dlSel) dlSel.onclick = async () => {
     const types = selectedDownloadTypes();
     if (!types.length) return;
-    const url = `/api/download/${jobId}.zip?types=${types.join(",")}`;
-    setDownloadNote("");          // clear any prior message
     dlSel.disabled = true;
-    try {
-      // Pre-flight: a full disk can't build the zip, so check before the browser
-      // kicks off an attachment download that would otherwise fail silently.
-      await api("GET", url + "&probe=1");
-      triggerDownload(url);
-    } catch (e) {
-      setDownloadNote(e.message || "Couldn't prepare the download.");
-    } finally {
-      dlSel.disabled = false;
-      syncDownloadSelected();
-    }
+    await download(
+      `/api/download/${jobId}.zip?types=${types.join(",")}`,
+      shownResults.filter((r) => types.some((t) => r[t])),
+    );
+    dlSel.disabled = false;
+    syncDownloadSelected();
+    showSummaries();
   };
   // Unified download: one button that grabs the produced formats as a zip. Show
   // the type picker (each produced format checked) only when there's an actual
@@ -1027,42 +1103,31 @@ function renderResults(jobId, job) {
         ${altoLink}</div>`;
       div.innerHTML = html;
       const links = div.querySelector(".links");
-      r.images.forEach((im, i) => {
-        const label = r.images.length > 1 ? `Preview p${i + 1}` : "Preview boxes";
-        const pageSuffix = r.images.length > 1 ? `, page ${i + 1}` : "";
+      links.onclick = async (e) => {
+        const link = e.target.closest("a");
+        if (!link) return;
+        e.preventDefault();
+        await download(link.getAttribute("href"), [r]);
+        showSummaries();
+      };
+      // Pages have no download of their own: the re-rendered image is lower
+      // quality than the user's scan.
+      if ((r.pages || []).length) {
         const btn = document.createElement("button");
         btn.className = "btn small"; btn.type = "button";
-        btn.textContent = label;
-        btn.setAttribute("aria-label", `Preview detected line boxes for ${r.source_name}${pageSuffix}`);
-        btn.onclick = () => openPreview(im.preview, `${r.source_name} — detected lines${pageSuffix}`);
+        btn.textContent = "Check & correct";
+        btn.setAttribute("aria-label", `Check & correct ${r.source_name}`);
+        btn.onclick = () => openReview(r, showSummaries);
         links.appendChild(btn);
-        // No standalone page-PNG download: the re-rendered PNG is lower quality
-        // than the user's own source image. (The PNGs still back the preview, the
-        // searchable PDF, the hOCR pairing, and the "Download all" zip.)
-      });
+      }
+      const summary = document.createElement("p");
+      summary.className = "pill checking";
+      summaries.push([summary, r]);
+      div.appendChild(summary);
     }
     root.appendChild(div);
   }
-}
-
-// ---- preview modal (native <dialog>: focus trap + Esc + inert bg) ------- //
-let lastFocused = null;
-function openPreview(url, title) {
-  const dlg = $("modal");
-  const img = $("modal-img");
-  const label = title || "Image preview";  // never leave the dialog unlabelled
-  img.src = url;
-  img.alt = label;                 // descriptive alt for this specific preview
-  $("modal-title").textContent = label;
-  lastFocused = document.activeElement;  // so we can restore focus on close
-  if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
-  else dlg.setAttribute("open", "");     // fallback for very old browsers
-}
-function closePreview() {
-  const dlg = $("modal");
-  if (typeof dlg.close === "function" && dlg.open) dlg.close();
-  else dlg.removeAttribute("open");
-  $("modal-img").removeAttribute("src");
+  showSummaries();
 }
 
 // ---- token / cost estimate --------------------------------------------- //
@@ -1118,9 +1183,9 @@ function costDisclaimerHtml(t) {
     return ` <span class="muted">No published price on file for this model, so there's no dollar estimate &mdash; the token counts above are exact.</span>`;
   }
   return ` <span class="muted">&mdash; <b>~${formatCost(t.cost)}</b> is a rough estimate, not a guarantee, `
-    + `based on ${priceSource(t)}. Token counts are exact; Google `
-    + `bills the actual usage &mdash; verify live rates at `
-    + `<a href="${PRICING_URL}" target="_blank" rel="noopener noreferrer">Gemini API pricing</a>.</span>`;
+    + `based on ${priceSource(t)}. Token counts are exact; the AI service `
+    + `bills the actual usage &mdash; verify live rates on `
+    + `<a href="${t.pricing_url || PRICING_URL}" target="_blank" rel="noopener noreferrer">its pricing page</a>.</span>`;
 }
 
 async function estimateCost() {
@@ -1209,7 +1274,7 @@ function renderEstimate(d) {
 // Plain-text version of the estimate headline, for the screen-reader announcer.
 function estimateSummary(d) {
   if (d.billable === false) {
-    return `No Gemini API cost for these ${d.files} file(s): ${d.reason}.`;
+    return `No API cost for these ${d.files} file(s): ${d.reason}.`;
   }
   if (d.cost_low !== null && d.cost_low !== undefined) {
     return `Estimated cost ${formatCost(d.cost_low)} to ${formatCost(d.cost_high)} `
@@ -1255,6 +1320,7 @@ async function addFromPath() {
 // ---- in-app folder picker (native OS dialogs can't reveal a folder's
 // absolute path to a web page, so we browse the local filesystem ourselves and
 // fill the path box, then reuse the read-in-place add-from-path flow) -------- //
+let lastFocused = null;         // where to put the focus back on close
 let folderCurrentPath = null;   // the folder currently shown (what "Use" stages)
 let folderParentPath = null;    // its parent, for the "Up" button
 
@@ -1369,6 +1435,11 @@ function wire() {
   const dz = $("dropzone");
   $("browse").onclick = () => $("file-input").click();
   $("file-input").addEventListener("change", (e) => uploadFiles(e.target.files));
+  $("open-finished").onclick = () => $("finished-input").click();
+  $("finished-input").addEventListener("change", (e) => {
+    openFinished([...e.target.files]);
+    e.target.value = "";  // so that choosing the same files again counts as a change
+  });
   // Add files already on disk by path (no upload, no copy).
   $("add-path").onclick = addFromPath;
   $("path-input").addEventListener("keydown", (e) => {
@@ -1383,7 +1454,9 @@ function wire() {
   dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
   dz.addEventListener("drop", (e) => {
     e.preventDefault(); dz.classList.remove("drag");
-    uploadFiles(e.dataTransfer.files);
+    const files = [...e.dataTransfer.files];
+    if (files.some((f) => /\.hocr$/i.test(f.name))) openFinished(files);
+    else uploadFiles(files);
   });
 
   $("transcribe").onclick = transcribe;
@@ -1418,18 +1491,10 @@ function wire() {
   for (const r of document.querySelectorAll('input[name="theme"]'))
     r.addEventListener("change", () => setTheme(r.value));
 
-  const dlg = $("modal");
-  $("modal-close").onclick = closePreview;
-  // Clicking the backdrop (target is the dialog itself) closes it.
-  dlg.addEventListener("click", (e) => { if (e.target === dlg) closePreview(); });
-  // Esc (native) and the Close button both fire 'close' -> restore focus.
-  dlg.addEventListener("close", () => {
-    if (lastFocused && typeof lastFocused.focus === "function") lastFocused.focus();
-  });
-
-  // Same backdrop-close + focus-restore for the folder picker dialog.
   const fdlg = $("folder-modal");
+  // Clicking the backdrop (target is the dialog itself) closes it.
   fdlg.addEventListener("click", (e) => { if (e.target === fdlg) closeFolderPicker(); });
+  // Esc (native) and the Cancel button both fire 'close' -> restore focus.
   fdlg.addEventListener("close", () => {
     if (lastFocused && typeof lastFocused.focus === "function") lastFocused.focus();
   });
@@ -1444,7 +1509,7 @@ setInterval(heartbeat, 5000);
 function bye() {
   try { navigator.sendBeacon("/api/heartbeat?bye=true"); } catch (e) {}
 }
-window.addEventListener("beforeunload", bye);
+window.addEventListener("beforeunload", (e) => { if (undownloaded()) e.preventDefault(); });
 window.addEventListener("pagehide", (e) => { if (!e.persisted) bye(); });
 
 // ---- theme + settings disclosure state (both persisted) ----------------- //
@@ -1488,5 +1553,6 @@ async function init() {
   await loadModelCatalog(activeProvider);
   await loadSettings();
   loadTesseractStatus();
+  resumeSession();
 }
 init();

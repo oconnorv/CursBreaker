@@ -8,7 +8,7 @@ import base64
 import pytest
 
 from cursbreaker.config import Settings
-from cursbreaker.models import LineBox, LineBoxes
+from cursbreaker.models import LineBox
 from cursbreaker.openai_client import OpenAIProvider
 
 
@@ -23,10 +23,10 @@ class _Usage:
 
 
 class _Resp:
-    def __init__(self, text="", parsed=None, usage=None):
+    def __init__(self, text="", usage=None, status="completed"):
         self.output_text = text
-        self.output_parsed = parsed
         self.usage = usage
+        self.status = status
 
 
 class _FakeResponses:
@@ -35,10 +35,6 @@ class _FakeResponses:
         self.calls = []
 
     def create(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.resp
-
-    def parse(self, **kwargs):
         self.calls.append(kwargs)
         return self.resp
 
@@ -129,17 +125,30 @@ def test_a_rejected_model_still_errors_clearly_when_the_list_is_unavailable():
 
 
 def test_boxes_come_from_the_structured_reply():
-    parsed = LineBoxes(lines=[LineBox(text="hello", box_2d=[10, 20, 30, 40])])
-    prov = _provider(_Resp(parsed=parsed))
+    prov = _provider(_Resp(text='{"lines": [{"text": "hello", "box_2d": [10, 20, 30, 40]}]}'))
     assert prov.transcribe_with_boxes(b"d") == [
         LineBox(text="hello", box_2d=[10, 20, 30, 40])
     ]
-    assert prov.client.responses.calls[-1]["text_format"] is LineBoxes
+    asked = prov.client.responses.calls[-1]["text"]["format"]
+    assert asked["type"] == "json_schema" and asked["strict"] is True
+    assert asked["schema"]["required"] == ["lines"]
 
 
-def test_boxes_fall_back_to_parsing_raw_json():
-    prov = _provider(_Resp(text='[{"text": "hi", "box_2d": [1,2,3,4]}]', parsed=None))
+def test_boxes_are_read_even_when_the_schema_is_skipped():
+    prov = _provider(_Resp(text='[{"text": "hi", "box_2d": [1,2,3,4]}]'))
     assert prov.detect_lines(b"d") == [LineBox(text="hi", box_2d=[1, 2, 3, 4])]
+
+
+def test_a_reply_cut_off_at_the_limit_costs_neither_the_page_nor_the_count():
+    prov = _provider(_Resp(
+        text='{"lines": [{"text": "one", "box_2d": [1, 2, 3, 4]}, {"text": "tw',
+        usage=_Usage(input_tokens=1000, output_tokens=8192), status="incomplete",
+    ))
+    assert prov.detect_lines(b"d") == [LineBox(text="one", box_2d=[1, 2, 3, 4])]
+    assert prov.stopped_early and prov.usage.total == 9192
+    prov.client = _FakeClient(_Resp(text="all of it"))
+    prov.transcribe_text(b"d")
+    assert not prov.stopped_early
 
 
 def test_model_list_reads_the_users_own_key_and_drops_non_text_models():

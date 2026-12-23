@@ -6,9 +6,9 @@ tell which service produced a page.
 
 Three Claude specifics shape this file:
 
-* **Structured output wants an object.** Claude's ``output_format`` takes a
-  Pydantic model, not a bare list, so the box-producing calls ask for
-  ``LineBoxes`` (``{"lines": [...]}``) and unwrap it.
+* **Structured output wants an object.** Claude takes a schema for an object, not
+  for a bare list, so the box-producing calls ask for ``LineBoxes``
+  (``{"lines": [...]}``) and unwrap it.
 * **Reasoning is controlled by effort, not a token budget.** ``budget_tokens``
   is rejected outright by current Claude models; ``output_config.effort`` is the
   equivalent lever. The app's "thinking level" maps onto it directly, and the
@@ -24,7 +24,7 @@ from __future__ import annotations
 import base64
 
 from .config import Settings
-from .models import LineBox, LineBoxes, TokenUsage
+from .models import LineBox, TokenUsage
 from .prompts import (
     PROMPT_DETECT,
     PROMPT_LINES_ENVELOPE,
@@ -36,6 +36,7 @@ from .providers import (
     REQUEST_TIMEOUT_S,
     call_with_retries,
     is_transient,
+    line_boxes_schema,
     lines_from_json_text,
     transient_message,
 )
@@ -86,6 +87,7 @@ class AnthropicProvider:
             api_key=api_key, timeout=REQUEST_TIMEOUT_S, max_retries=0
         )
         self.usage = TokenUsage()
+        self.stopped_early = False
 
     # -- public API ---------------------------------------------------------
 
@@ -171,9 +173,14 @@ class AnthropicProvider:
             kwargs["output_config"] = {"effort": effort}
         return kwargs
 
-    def _call(self, prompt: str, image_png: bytes, mime: str):
-        """One transcription request, retried on transient failures."""
+    def _call(self, prompt: str, image_png: bytes, mime: str, schema: dict | None = None):
+        """One request, retried on transient failures. With ``schema``, Claude is
+        held to answering in that form."""
         kwargs = self._request_kwargs(prompt, image_png, mime)
+        if schema:
+            kwargs.setdefault("output_config", {})["format"] = {
+                "type": "json_schema", "schema": schema,
+            }
         try:
             resp = call_with_retries(
                 lambda: self.client.messages.create(**kwargs), "Claude"
@@ -183,30 +190,16 @@ class AnthropicProvider:
                 raise RuntimeError(transient_message(exc, "Claude")) from exc
             raise
         self._tally(resp)
+        self.stopped_early = getattr(resp, "stop_reason", None) not in (None, "end_turn")
         return resp
 
     def _lines(self, prompt: str, image_png: bytes, mime: str) -> list[LineBox]:
-        """A box-producing call. Asks for the ``LineBoxes`` schema so the reply
-        is machine-checked, and still falls back to parsing raw JSON text -- a
-        model that answers with a bare array or a fenced block shouldn't cost
-        the user a page."""
-        kwargs = self._request_kwargs(prompt + PROMPT_LINES_ENVELOPE, image_png, mime)
-        try:
-            resp = call_with_retries(
-                lambda: self.client.messages.parse(
-                    output_format=LineBoxes, **kwargs
-                ),
-                "Claude",
-            )
-        except Exception as exc:
-            if is_transient(exc):
-                raise RuntimeError(transient_message(exc, "Claude")) from exc
-            raise
-        self._tally(resp)
-
-        parsed = getattr(resp, "parsed_output", None)
-        if isinstance(parsed, LineBoxes):
-            return list(parsed.lines)
+        """A box-producing call. The reply is read here instead of by the SDK's
+        ``messages.parse``, which raises when it was cut off at the output limit;
+        that would cost the user the page."""
+        resp = self._call(
+            prompt + PROMPT_LINES_ENVELOPE, image_png, mime, schema=line_boxes_schema()
+        )
         return lines_from_json_text(_response_text(resp))
 
     def _tally(self, resp) -> None:

@@ -62,3 +62,60 @@ python -m cursbreaker.benchmark --model-tag gemini-3.1-pro --json report.json
 python -m cursbreaker.benchmark --refresh                # (re)run the model first (API cost)
 python -m cursbreaker.benchmark --strict                 # keep punctuation
 ```
+
+## Word placement
+
+The corpus above is about *what* the text says. This part is about *where* it is
+put: does a search highlight the right word? Measured in December 2026.
+
+**Pages.** Real handwriting whose words had been marked by hand:
+
+- 20 pages (4,860 words) of George Washington's letterbooks. V. Lavrenko, T. M.
+  Rath and R. Manmatha, *Holistic Word Recognition for Handwritten Historical
+  Documents*, DIAL 2004, pp. 278–287.
+- 4 pages of Jeremy Bentham's papers, in other hands. ICFHR 2014 competition on
+  handwritten keyword spotting, Track I. It marks the words but doesn't say what
+  they are, so only lines with an equal number of words could be compared.
+
+Both sets are for research only and may not be passed on, so nothing from them is
+in this repository. `tests/test_ink.py` uses drawn pages instead.
+
+**Measure.** A word is on target when the centre of its box lies inside the box
+marked by hand. *Split by length* shares each line's box out between its words by
+their length: what CursBreaker used to do, and still does where it finds no
+writing. *On the ink* is what it does now (`align.py`, then `ink.py`).
+
+| Line boxes to start from | Split by length | On the ink |
+|---|---|---|
+| **George Washington, all 20 pages, boxes made from the marked ones** | | |
+| exactly right | 82.6% | 98.6% |
+| slightly off | 70.9% | 98.5% |
+| well off: some lines missed or run together, more letters misread | 16.9% | 98.2% |
+| right at the top, 1.3 lines too low at the bottom | 16.4% | 98.5% |
+| **Read by a model** | | |
+| George Washington, 4 pages by Haiku or Opus | 69–85% | 99–100% |
+| George Washington, 3 of those pages by Sonnet | 23–53% | 98–100% |
+| Bentham, 4 pages by Haiku | 76.5% | 99.0% |
+| Bentham, 4 pages by Sonnet | 59.6% | 98.4% |
+| **George Washington, part of the pages, harder cases** | | |
+| two columns, boxes slightly off / well off | 82 / 19% | 98 / 96% |
+| text returned without its line breaks | 4.6% | 96.8% |
+| one box for each paragraph | 6.2% | 94.8% |
+| right at the top, 2 / 3 lines too low at the bottom | 17 / 10% | 99 / 90% |
+| no boxes at all | 18.8% | 90.8% |
+
+Ruled paper, pages tilted by up to 2.5°, faded ink, writing that shows through
+from the back and scans of only 900 pixels all stay between 96 and 99%. On blank,
+black and noisy pages no line is moved. On pages scanned sideways lines keep the
+model's box, and their words are split by length.
+
+**Refine word positions with Tesseract.** On handwriting it replaces 3% of the
+boxes and gains nothing (98.3% on target without it, 98.1% with it). On typeset
+pages it replaces 91% of them; just as many words are on target (99%), but the
+boxes fit tighter (overlap with the true box 0.76 without it, 0.92 with it).
+
+**Limits.** The model readings are by Claude models only, given CursBreaker's own
+two prompts outside the app. Gemini and OpenAI weren't measured. Every page is
+18th- or early 19th-century English in lines that run straight across. Unusual
+layouts, other scripts and forms with a lot of print may do worse. Matching and
+settling took about half a second per page on a laptop from 2022 (Core i5-1235U).

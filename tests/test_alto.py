@@ -126,3 +126,11 @@ def test_build_alto_records_language_and_ocr_system():
         "CursBreaker (handwriting/two_pass)"
     ]
     assert "fr" in root.xpath("//a:processingStepSettings/text()", namespaces=NS)[0]
+
+
+def test_checked_lines_carry_the_correction_status():
+    box = PixelBox(x0=0, y0=0, x1=80, y1=20)
+    lines = [TranscribedLine(text="raw", box=box), TranscribedLine(text="checked", box=box, checked=True)]
+    root = etree.fromstring(build_alto([_page(lines)]))
+    assert [l.get("CS") for l in root.xpath("//a:TextLine", namespaces=NS)] == [None, "true"]
+    assert root.xpath("//a:String/@WC", namespaces=NS) == ["0.95", "1.00"]

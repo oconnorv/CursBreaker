@@ -8,6 +8,7 @@ from cursbreaker.gemini_client import (
     _is_model_unavailable,
     check_api_key,
 )
+from cursbreaker.models import LineBox
 
 
 class _Err(Exception):
@@ -112,6 +113,23 @@ def test_generate_falls_back_when_configured_model_retired():
     calls = prov.client.models.calls
     assert calls[0] == "gemini-3-pro-preview"            # tried the configured one
     assert calls[-1] in gemini_client.FALLBACK_MODELS    # then a stable fallback
+
+
+def test_a_reply_cut_off_at_the_limit_keeps_its_complete_lines():
+    from google.genai import types
+
+    def reply(text, reason):
+        return types.GenerateContentResponse(candidates=[types.Candidate(
+            content=types.Content(parts=[types.Part(text=text)]), finish_reason=reason,
+        )])
+
+    cut = '[{"text": "one", "box_2d": [1, 2, 3, 4]}, {"text": "tw'
+    prov, _ = _provider("gemini-3.1-pro-preview", lambda model: reply(cut, "MAX_TOKENS"))
+    assert prov.detect_lines(b"img") == [LineBox(text="one", box_2d=[1, 2, 3, 4])]
+    assert prov.stopped_early
+    prov, _ = _provider("gemini-3.1-pro-preview", lambda model: reply("all of it", "STOP"))
+    assert prov.transcribe_text(b"img") == "all of it"
+    assert not prov.stopped_early
 
 
 def test_dead_model_is_remembered_and_skipped_next_call():

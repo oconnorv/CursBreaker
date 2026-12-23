@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-import fitz  # PyMuPDF
+import pymupdf
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
 
 RASTER_EXT = {".tif", ".tiff", ".jpg", ".jpeg", ".png", ".gif"}
@@ -27,9 +27,9 @@ class LoadedPage:
 
     ``image`` is the (possibly preprocessed/resized) RGB image that the
     bounding boxes will refer to. ``orig_width``/``orig_height`` are the
-    dimensions of the user's source page; if we resized before sending to the
-    API, the pipeline scales boxes back to these so the hOCR pairs with the
-    original file.
+    dimensions of the user's source page, upright; if we resized before sending
+    to the API, the pipeline scales boxes back to these so the hOCR pairs with
+    the original file.
     """
 
     image: Image.Image
@@ -89,7 +89,7 @@ def count_content_pages(path: str | Path) -> int:
     ext = path.suffix.lower()
     try:
         if ext in PDF_EXT:
-            with fitz.open(path) as doc:
+            with pymupdf.open(path) as doc:
                 return doc.page_count
         with Image.open(path) as im:
             n = getattr(im, "n_frames", 1)
@@ -128,7 +128,7 @@ def pdf_has_text_layer(
     if path.suffix.lower() not in PDF_EXT:
         return False
     try:
-        with fitz.open(path) as doc:
+        with pymupdf.open(path) as doc:
             scanned = min(doc.page_count, max_pages_scanned)
             if scanned <= 0:
                 return False
@@ -143,8 +143,7 @@ def pdf_has_text_layer(
 
 def _preprocess(img: Image.Image, *, enabled: bool, max_dimension: int) -> Image.Image:
     """Conservative preprocessing. Aggressive filters can hurt handwriting, so
-    we only normalize orientation/color and apply gentle enhancement."""
-    img = ImageOps.exif_transpose(img)  # honor camera/scanner rotation
+    we only normalize color and apply gentle enhancement."""
     if img.mode != "RGB":
         img = img.convert("RGB")
     if enabled:
@@ -192,16 +191,19 @@ def _raster_frames(path: Path, *, dpi: int, max_frames: int = 0) -> list[Image.I
         return _fitz_frames(path, zoom=dpi / 72.0, max_frames=max_frames)
 
 
-def _iter_fitz_frames(path: Path, *, zoom: float, max_frames: int = 0) -> Iterator[Image.Image]:
+def _iter_fitz_frames(
+    path: Path, *, zoom: float, max_frames: int = 0, widths: list[int] | None = None
+) -> Iterator[Image.Image]:
     """Rasterize a PDF (or Pillow-undecodable file) one page at a time with
     PyMuPDF, yielding lazily so a caller can stop early -- only the current page
     is held in memory, and cancellation isn't blocked behind a whole-document
-    render."""
-    matrix = fitz.Matrix(zoom, zoom)
+    render. ``widths`` gives each page's width in pixels, instead of ``zoom``."""
     yielded = 0
-    with fitz.open(path) as doc:
+    with pymupdf.open(path) as doc:
         for page in doc:
-            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            if widths:
+                zoom = widths[yielded] / page.rect.width
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
             yield Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             yielded += 1
             if max_frames and yielded >= max_frames:
@@ -212,6 +214,11 @@ def _fitz_frames(path: Path, *, zoom: float, max_frames: int = 0) -> list[Image.
     return list(_iter_fitz_frames(path, zoom=zoom, max_frames=max_frames))
 
 
+def page_stem(stem: str, index: int) -> str:
+    """What page ``index`` (from 0) of a file of several pages is called."""
+    return f"{stem}_page_{index + 1:04d}"
+
+
 def iter_pages(
     path: str | Path,
     *,
@@ -219,12 +226,16 @@ def iter_pages(
     max_dimension: int = 0,
     pdf_dpi: int = 300,
     max_pages: int = 0,
+    stem: str | None = None,
+    pdf_widths: list[int] | None = None,
 ) -> Iterator[LoadedPage]:
     """Yield one ``LoadedPage`` at a time. PDFs are rasterized lazily (one page
     per ``next()``), so a large document doesn't block the caller in a single
     long render and only one page sits in memory at once. Raster files (usually
     1 frame; multi-frame TIFF/GIF are small) load eagerly to keep their
-    decode-fallback robust. ``max_pages`` (>0) stops after that many pages."""
+    decode-fallback robust. ``max_pages`` (>0) stops after that many pages.
+    ``stem`` names the outputs (default: the file's own name). ``pdf_widths``
+    renders each PDF page that many pixels wide instead of at ``pdf_dpi``."""
     path = Path(path)
     ext = path.suffix.lower()
     if ext not in SUPPORTED_EXT:
@@ -235,24 +246,24 @@ def iter_pages(
 
     if ext in PDF_EXT:
         frames: Iterator[Image.Image] = _iter_fitz_frames(
-            path, zoom=pdf_dpi / 72.0, max_frames=max_pages
+            path, zoom=pdf_dpi / 72.0, max_frames=max_pages, widths=pdf_widths
         )
     else:
         frames = iter(_raster_frames(path, dpi=pdf_dpi, max_frames=max_pages))
 
     for i, frame in enumerate(frames):
-        orig_w, orig_h = frame.size
+        frame = ImageOps.exif_transpose(frame)  # honor camera/scanner rotation
         processed = _preprocess(
             frame, enabled=preprocess, max_dimension=max_dimension
         )
-        stem = f"{path.stem}_page_{i + 1:04d}" if multi else path.stem
+        base = stem or path.stem
         yield LoadedPage(
             image=processed,
-            orig_width=orig_w,
-            orig_height=orig_h,
+            orig_width=frame.width,
+            orig_height=frame.height,
             source_path=path,
             page_index=i,
-            output_stem=stem,
+            output_stem=page_stem(base, i) if multi else base,
         )
 
 

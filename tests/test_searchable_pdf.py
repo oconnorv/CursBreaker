@@ -1,6 +1,7 @@
 import io
 
-import fitz
+import pymupdf
+import pytest
 from PIL import Image
 
 from cursbreaker.images import OutputImage
@@ -35,7 +36,7 @@ def test_image_pdf_has_invisible_text_and_image(tmp_path):
     ], "hello world\nsecond line here")
     out = tmp_path / "out.pdf"
     write_searchable_pdf_from_images([_decoded(_img((400, 200)))], [page], out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         assert doc.page_count == 1
         assert round(doc[0].rect.width) == 400 and round(doc[0].rect.height) == 200
         text = doc[0].get_text()
@@ -51,7 +52,7 @@ def test_image_pdf_embeds_full_res_even_when_ocr_downscaled(tmp_path):
     ], "big page")
     out = tmp_path / "full.pdf"
     write_searchable_pdf_from_images([_decoded(_img((800, 400)))], [page], out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         assert round(doc[0].rect.width) == 800 and round(doc[0].rect.height) == 400
         assert "big" in doc[0].get_text()
 
@@ -64,7 +65,7 @@ def test_unicode_round_trips(tmp_path):
     ])
     out = tmp_path / "u.pdf"
     write_searchable_pdf_from_images([_decoded(_img((700, 240)))], [page], out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         text = doc[0].get_text()
     for word in ("Café", "naïveté", "résumé", "Привет", "мир", "Καλημέρα", "κόσμε"):
         assert word in text, f"missing {word!r}"
@@ -92,7 +93,7 @@ def test_passthrough_embeds_original_bytes_unaltered(tmp_path):
     ], "overlay text")
     out = tmp_path / "passthrough.pdf"
     write_searchable_pdf_from_images([spec], [page], out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         assert round(doc[0].rect.width) == 500 and round(doc[0].rect.height) == 300
         xref = doc[0].get_images()[0][0]
         info = doc.extract_image(xref)
@@ -103,7 +104,7 @@ def test_passthrough_embeds_original_bytes_unaltered(tmp_path):
 # --- PDF inputs: overlay text on the original PDF (no re-rasterization) ---- #
 
 def _source_pdf(path, n=2, width=612, height=792, rotation=0):
-    doc = fitz.open()
+    doc = pymupdf.open()
     for i in range(n):
         p = doc.new_page(width=width, height=height)
         p.insert_text((72, 100), f"ORIGINAL {i + 1}")
@@ -126,7 +127,7 @@ def test_pdf_overlay_preserves_original_pages(tmp_path):
     ]
     out = tmp_path / "over.pdf"
     write_searchable_pdf_over_source(src, pages, out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         assert doc.page_count == 2
         for i in range(2):
             # Original page size kept (not the pixel-sized page a re-raster makes).
@@ -146,7 +147,7 @@ def test_pdf_overlay_keeps_rotation_and_stays_searchable(tmp_path):
     ], "sideways words")
     out = tmp_path / "rot_out.pdf"
     write_searchable_pdf_over_source(src, [page], out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         assert doc[0].rotation == 90              # original orientation preserved
         text = doc[0].get_text()
         assert "ORIGINAL" in text                 # original content survives
@@ -186,7 +187,7 @@ def test_pdf_overlay_appends_to_the_unaltered_original(tmp_path):
     result = out.read_bytes()
     assert result.startswith(original)   # original bytes preserved verbatim
     assert len(result) > len(original)   # plus the appended text layer
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         assert doc.page_count == 3
         assert "ORIGINAL 1" in doc[0].get_text() and "layer" in doc[0].get_text()
 
@@ -213,7 +214,7 @@ def test_pdf_overlay_writes_one_content_stream_per_page(tmp_path):
     ]
     out = tmp_path / "dense.pdf"
     write_searchable_pdf_over_source(src, pages, out)
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         for i in range(2):
             streams = len(doc[i].get_contents())
             assert streams <= 2, (
@@ -234,17 +235,113 @@ def test_pdf_overlay_falls_back_to_full_save(tmp_path, monkeypatch):
     ], "fallback works")
     out = tmp_path / "fb.pdf"
 
-    real_save = fitz.Document.save
+    real_save = pymupdf.Document.save
 
     def reject_incremental(self, *args, **kwargs):
         if kwargs.get("incremental"):
             raise RuntimeError("simulated: incremental save not possible")
         return real_save(self, *args, **kwargs)
 
-    monkeypatch.setattr(fitz.Document, "save", reject_incremental)
+    monkeypatch.setattr(pymupdf.Document, "save", reject_incremental)
     write_searchable_pdf_over_source(src, [page], out)
 
-    with fitz.open(out) as doc:
+    with pymupdf.open(out) as doc:
         text = doc[0].get_text()
         assert "fallback" in text and "ORIGINAL 1" in text
     assert not out.with_name(out.name + ".tmp").exists()  # temp swapped in & gone
+
+
+# --- where the words are, and replacing them ------------------------------ #
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_search_highlights_cover_the_handwritten_word(tmp_path, rotation):
+    src, out = tmp_path / "src.pdf", tmp_path / "out.pdf"
+    _source_pdf(src, n=1, width=600, height=800, rotation=rotation)
+    width, height = (1200, 1600) if rotation in (0, 180) else (1600, 1200)
+    # The same word twice, written wide and written small.
+    boxes = [PixelBox(x0=300, y0=500, x1=900, y1=560), PixelBox(x0=310, y0=700, x1=400, y1=760)]
+    lines = [TranscribedLine(text="Fleming", box=box) for box in boxes]
+    write_searchable_pdf_over_source(src, [_page(width, height, lines)], out)
+    with pymupdf.open(out) as doc:
+        hits = [hit * doc[0].rotation_matrix for hit in doc[0].search_for("Fleming")]
+    assert len(hits) == 2
+    for box, hit in zip(boxes, sorted(hits, key=lambda r: r.y0)):  # one PDF point is two pixels
+        for found, wanted in zip(hit, (box.x0, box.y0, box.x1, box.y1)):
+            assert abs(2 * found - wanted) <= 3
+
+
+def _raw_text(path, page=0):
+    with pymupdf.open(path) as doc:
+        return " ".join(doc[page].get_text().split())
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_new_text_replaces_what_an_earlier_run_added(tmp_path, rotation):
+    src, out = tmp_path / "src.pdf", tmp_path / "out.pdf"
+    _source_pdf(src, n=2, rotation=rotation)
+    size = (612, 792) if rotation == 0 else (792, 612)
+    box = PixelBox(x0=72, y0=200, x1=300, y1=230)
+    first = [_page(*size, [TranscribedLine(text="Barrel \u66f8\u7c21", box=box)])] * 2
+    write_searchable_pdf_over_source(src, first, out)
+    with pymupdf.open(out) as doc:
+        before = [page.get_pixmap().samples for page in doc]
+        assert doc[0].search_for("Barrel")
+
+    corrected = [_page(*size, [TranscribedLine(text="Bushel", box=box)]), first[1]]
+    for _ in range(2):  # in place, as often as someone makes corrections
+        write_searchable_pdf_over_source(out, corrected, out)
+    # The page's own text and looks are as they were, and only the new text is left.
+    assert _raw_text(out) == "ORIGINAL 1 Bushel"
+    assert _raw_text(out, 1).startswith("ORIGINAL 2 Barrel")
+    with pymupdf.open(out) as doc:
+        assert [page.get_pixmap().samples for page in doc] == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out.pdf", "src.pdf"]
+
+
+def test_new_text_replaces_the_old_in_a_pdf_made_from_images(tmp_path):
+    out = tmp_path / "out.pdf"
+    box = PixelBox(x0=10, y0=20, x1=300, y1=60)
+    write_searchable_pdf_from_images(
+        [_decoded(_img())], [_page(400, 200, [TranscribedLine(text="Barrel", box=box)])], out)
+    write_searchable_pdf_over_source(
+        out, [_page(400, 200, [TranscribedLine(text="Bushel", box=box)])], out)
+    assert _raw_text(out) == "Bushel"
+    with pymupdf.open(out) as doc:
+        assert len(doc[0].get_images()) == 1
+
+
+def test_someone_elses_invisible_text_is_not_mistaken_for_ours(tmp_path):
+    # A Tesseract PDF, say, has its text and its image in one content stream.
+    src, out = tmp_path / "src.pdf", tmp_path / "out.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 72), "Scanned elsewhere", render_mode=3)
+        page.draw_rect(pymupdf.Rect(100, 100, 200, 200), fill=(0, 0, 0))
+        page.clean_contents()  # into one stream
+        doc.save(src)
+    line = TranscribedLine(text="ours", box=PixelBox(x0=72, y0=300, x1=200, y1=330))
+    write_searchable_pdf_over_source(src, [_page(595, 842, [line])], out)
+    assert _raw_text(out) == "Scanned elsewhere ours"
+    with pymupdf.open(src) as old, pymupdf.open(out) as new:
+        assert old[0].get_pixmap().samples == new[0].get_pixmap().samples
+
+
+def test_words_in_other_scripts_are_found_where_they_are_written(tmp_path):
+    out = tmp_path / "out.pdf"
+    boxes = {  # Hebrew and Arabic run from the right; the bundled font has no Chinese
+        "\u05e9\u05dc\u05d5\u05dd": PixelBox(x0=400, y0=20, x1=560, y1=60),
+        "\u0643\u062a\u0627\u0628": PixelBox(x0=400, y0=80, x1=560, y1=120),
+        "\u66f8\u7c21": PixelBox(x0=40, y0=140, x1=200, y1=180),
+        "\u041f\u0438\u0441\u044c\u043c\u043e": PixelBox(x0=40, y0=20, x1=200, y1=60),
+    }
+    lines = [TranscribedLine(text=word, box=box) for word, box in boxes.items()]
+    write_searchable_pdf_from_images([_decoded(_img((600, 200)))], [_page(600, 200, lines)], out)
+    with pymupdf.open(out) as doc:
+        for word, box in boxes.items():
+            hits = doc[0].search_for(word)
+            assert hits, word
+            found = pymupdf.Rect(hits[0])
+            for hit in hits:  # a word from right to left is reported in pieces
+                found |= hit
+            assert box.x0 <= (found.x0 + found.x1) / 2 <= box.x1
+            assert box.y0 <= (found.y0 + found.y1) / 2 <= box.y1

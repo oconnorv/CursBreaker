@@ -11,7 +11,7 @@ import pytest
 
 from cursbreaker.anthropic_client import AnthropicProvider
 from cursbreaker.config import Settings
-from cursbreaker.models import LineBox, LineBoxes
+from cursbreaker.models import LineBox
 
 
 class _Block:
@@ -31,10 +31,10 @@ class _Usage:
 
 
 class _Resp:
-    def __init__(self, text="", parsed=None, usage=None):
+    def __init__(self, text="", usage=None, stop_reason="end_turn"):
         self.content = [_Block(text)] if text else []
-        self.parsed_output = parsed
         self.usage = usage
+        self.stop_reason = stop_reason
 
 
 class _FakeMessages:
@@ -43,10 +43,6 @@ class _FakeMessages:
         self.calls = []
 
     def create(self, **kwargs):
-        self.calls.append(kwargs)
-        return self.resp
-
-    def parse(self, **kwargs):
         self.calls.append(kwargs)
         return self.resp
 
@@ -122,18 +118,32 @@ def test_thinking_level_setting_drives_effort():
 
 
 def test_boxes_come_from_the_structured_reply():
-    parsed = LineBoxes(lines=[LineBox(text="hello", box_2d=[10, 20, 30, 40])])
-    prov = _provider(_Resp(parsed=parsed))
+    prov = _provider(_Resp(text='{"lines": [{"text": "hello", "box_2d": [10, 20, 30, 40]}]}'))
     out = prov.transcribe_with_boxes(b"d")
     assert out == [LineBox(text="hello", box_2d=[10, 20, 30, 40])]
-    # The schema is requested, not hoped for.
-    assert prov.client.messages.calls[-1]["output_format"] is LineBoxes
+    # The schema is requested, not hoped for, and doesn't displace the effort.
+    asked = prov.client.messages.calls[-1]["output_config"]
+    assert asked["format"]["type"] == "json_schema"
+    assert asked["format"]["schema"]["required"] == ["lines"]
+    assert asked["effort"] == "low"
 
 
-def test_boxes_fall_back_to_parsing_raw_json_when_the_schema_is_skipped():
+def test_boxes_are_read_even_when_the_schema_is_skipped():
     raw = '```json\n{"lines": [{"text": "hi", "box_2d": [1, 2, 3, 4]}]}\n```'
-    prov = _provider(_Resp(text=raw, parsed=None))
+    prov = _provider(_Resp(text=raw))
     assert prov.detect_lines(b"d") == [LineBox(text="hi", box_2d=[1, 2, 3, 4])]
+
+
+def test_a_reply_cut_off_at_the_limit_costs_neither_the_page_nor_the_count():
+    prov = _provider(_Resp(
+        text='{"lines": [{"text": "one", "box_2d": [1, 2, 3, 4]}, {"text": "tw',
+        usage=_Usage(input_tokens=1000, output_tokens=8192), stop_reason="max_tokens",
+    ))
+    assert prov.detect_lines(b"d") == [LineBox(text="one", box_2d=[1, 2, 3, 4])]
+    assert prov.stopped_early and prov.usage.total == 9192
+    prov.client = _FakeClient(_Resp(text="all of it"))
+    prov.transcribe_text(b"d")
+    assert not prov.stopped_early
 
 
 def test_usage_records_what_the_call_billed():

@@ -137,9 +137,9 @@ def test_full_flow(run_with_mock, png_path):
     assert hocr.status_code == 200
     assert b"ocr_line" in hocr.content
 
-    preview = client.get(result["images"][0]["preview"])
-    assert preview.status_code == 200
-    assert preview.headers["content-type"] == "image/png"
+    scan = client.get(result["pages"][0]["url"] + "/image")
+    assert scan.status_code == 200
+    assert scan.headers["content-type"] == "image/jpeg"
 
     # Searchable PDF download
     assert result["pdf"], "searchable PDF URL missing from job result"
@@ -211,8 +211,8 @@ def test_staged_pages_are_deferred_then_filled_in(png_path):
 
 
 def _searchable_pdf_bytes():
-    import fitz
-    doc = fitz.open()
+    import pymupdf
+    doc = pymupdf.open()
     for _ in range(2):
         doc.new_page(width=612, height=792).insert_text(
             (72, 100), "Lots of real, already-searchable text on this page. " * 6
@@ -729,9 +729,9 @@ def test_process_outputs_only_creates_selected_formats(run_with_mock, png_path):
     res = status["results"][0]
     assert res["hocr"]                                   # the one requested document
     assert res["txt"] is None and res["alto"] is None and res["pdf"] is None
-    # Page images are still produced (they back Preview) but are preview-only:
-    # present in the result, each with a preview URL and no download URL.
-    assert res["images"] and all("download" not in im and im.get("preview") for im in res["images"])
+    # Page images are still produced, but only for the correction screen: each
+    # page has a URL there and no download URL.
+    assert res["pages"] and all("download" not in p and p.get("url") for p in res["pages"])
 
 
 def _run_default_job(png_path):
@@ -892,6 +892,27 @@ def test_sweep_removes_stale_workspaces_but_keeps_current_and_others(tmp_path, m
     assert current.exists()        # the live session is kept
     assert not stale.exists()      # a stale cursbreaker_* workspace is reclaimed
     assert unrelated.exists()      # unrelated temp dirs are never touched
+
+
+def test_sweep_leaves_the_files_of_a_copy_running_on_another_port(tmp_path, monkeypatch):
+    from cursbreaker import server
+
+    running = set()
+
+    def launch(name, address):
+        workspace = tmp_path / name
+        workspace.mkdir()
+        monkeypatch.setattr(server, "_BASE", workspace)
+        server.sweep_stale_workspaces(address, running.__contains__)
+        running.add(address)
+        return workspace
+
+    first = launch("cursbreaker_first", "http://127.0.0.1:8765/")
+    second = launch("cursbreaker_second", "http://127.0.0.1:9000/")
+    assert first.exists() and second.exists()
+    running.clear()  # the first has crashed, so now it is a leftover
+    server.sweep_stale_workspaces("http://127.0.0.1:9000/", running.__contains__)
+    assert not first.exists() and second.exists()
 
 
 def test_cleanup_workspace_removes_the_session_dir(tmp_path, monkeypatch):
@@ -1249,3 +1270,65 @@ def test_browse_on_a_file_browses_its_parent(tmp_path, png_path):
     r = client.get("/api/browse", params={"path": str(f)}).json()
     assert r["path"] == str(tmp_path.resolve())  # the folder holding the file
     assert r["supported_files"] >= 1
+
+
+def test_printed_only_needs_no_api_key(png_path, monkeypatch):
+    """Tesseract reads printed pages on this computer, so nobody has to sign up
+    for an AI service to use it."""
+    from cursbreaker import tesseract_client
+    from cursbreaker.models import PixelBox, TranscribedLine
+
+    line = TranscribedLine(text="hello world", box=PixelBox(x0=50, y0=50, x1=120, y1=62))
+    monkeypatch.setattr(tesseract_client, "require_available", lambda settings: None)
+    monkeypatch.setattr(tesseract_client, "transcribe_page", lambda image, lang: [line])
+    client.post("/api/settings", json={"content_type": "text"})
+    client.delete("/api/settings/api-key")
+    with open(png_path, "rb") as fh:
+        up = client.post("/api/upload", files={"files": ("p.png", fh, "image/png")}).json()
+    started = client.post("/api/process", json={"file_ids": [up["files"][0]["id"]]})
+    assert started.status_code == 200, started.text
+    status = _wait_done(started.json()["job_id"])
+    assert status["status"] == "done" and status["tokens"]["calls"] == 0
+    assert client.get(status["results"][0]["txt"]).text == "hello world"
+
+
+def test_cost_links_to_the_price_list_it_came_from():
+    links = {
+        model: server._usage_to_dict(TokenUsage(), model)["pricing_url"]
+        for model in ("gemini-3.1-pro-preview", "claude-opus-5-6", "gpt-6-astra")
+        if server.pricing_for(model)
+    }
+    assert len(links) >= 2
+    for model, url in links.items():
+        assert {"gemini": "google", "claude": "claude", "gpt": "openai"}[model.split("-")[0]] in url
+
+
+def test_a_sleeping_computer_is_not_a_closed_browser(monkeypatch):
+    """After hours asleep, the page can't have pinged. Quitting then would end the
+    session under someone's hands."""
+    clock = {"now": 1000.0, "naps": 0}
+    quits = []
+
+    class Stop(Exception):
+        pass
+
+    def sleep(seconds):
+        clock["naps"] += 1
+        clock["now"] += seconds + (3 * 3600 if clock["naps"] == 2 else 0)  # the lid was closed
+        if clock["naps"] > 5:
+            raise Stop
+
+    threads = []
+    monkeypatch.setattr(server.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(server.time, "sleep", sleep)
+    monkeypatch.setattr(server, "_AUTOSHUTDOWN_STARTED", False)
+    monkeypatch.setattr(server, "_quit_process", lambda: quits.append(clock["now"]))
+    monkeypatch.setattr(server, "_any_jobs_running", lambda: False)
+    monkeypatch.setattr(
+        server.threading, "Thread", lambda target, **kw: type("T", (), {"start": lambda s: threads.append(target)})()
+    )
+    server.start_autoshutdown(grace_seconds=180, poll_seconds=2)
+    monkeypatch.setattr(server, "_LAST_PING_AT", clock["now"])
+    with pytest.raises(Stop):
+        threads[0]()
+    assert not quits

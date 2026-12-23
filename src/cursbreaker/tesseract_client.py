@@ -10,8 +10,7 @@ For *printed* text it is:
 
 * Local and free (no API cost, no network).
 * Near-state-of-the-art accuracy on clean printed scans.
-* Returns **real per-word boxes and per-word confidences**, which is strictly
-  better than the proportional word-box synthesis we do for Gemini lines.
+* Returns **its own per-word boxes and per-word confidences**.
 
 This module exposes a small, side-effect-free surface used by the pipeline:
 

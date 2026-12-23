@@ -21,21 +21,30 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
+from typing import Callable
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
-from lxml import etree
-from PIL import Image, ImageDraw
+from PIL import Image
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from . import __version__
-from .config import load_settings, save_settings
+from .config import Settings, load_settings, save_settings
 from .providers import PROVIDERS, make_provider, provider_info
-from .hocr import XHTML_NS
+from .hocr import read_hocr
 from .images import SUPPORTED_EXT, count_content_pages, is_supported, pdf_has_text_layer
-from .pipeline import OUTPUT_FORMATS, estimate_usage, process_batch
+from .pipeline import (
+    OUTPUT_FORMATS,
+    estimate_usage,
+    load_page,
+    process_batch,
+    save_page,
+    write_outputs,
+    write_whole,
+)
 from .pricing import (
     CATALOG,
     PRICES_AS_OF,
@@ -46,6 +55,7 @@ from .pricing import (
     effective_rates,
     pricing_for,
 )
+from .review import PageEdit, apply_edits, page_view
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -62,27 +72,71 @@ STAGE_DIR = _BASE / "stage"
 JOBS_DIR = _BASE / "jobs"
 STAGE_DIR.mkdir(parents=True, exist_ok=True)
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+# Workspaces of earlier sessions that were brought back at launch.
+_RESTORED: list[Path] = []
 
 
 def _cleanup_workspace() -> None:
     """Remove this session's temp workspace (staged uploads + job outputs). Best
     effort; registered with atexit and run on the hard-exit path, so a normal quit
-    doesn't leave gigabytes of copied images behind in temp."""
-    shutil.rmtree(_BASE, ignore_errors=True)
+    doesn't leave gigabytes of copied images behind in temp.
+
+    The exception is corrections nobody has downloaded yet. Those are a person's
+    work, so they stay, and the next launch brings them back."""
+    for workspace in [_BASE, *_RESTORED]:
+        if not any(
+            _has_undownloaded_corrections(job) and _is_under(Path(job["out_dir"]), workspace)
+            for job in JOBS.values()
+        ):
+            shutil.rmtree(workspace, ignore_errors=True)
 
 
-def sweep_stale_workspaces() -> None:
+def _oldest_first(paths) -> list[Path]:
+    def modified(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:  # deleted meanwhile
+            return 0.0
+    return sorted(paths, key=modified)
+
+
+# In a workspace: where the CursBreaker that uses it answers.
+_ADDRESS_FILE = "address"
+
+
+def _in_use(workspace: Path, is_running: Callable[[str], bool]) -> bool:
+    try:
+        return is_running((workspace / _ADDRESS_FILE).read_text("utf-8"))
+    except OSError:  # left by an older version, which didn't note it
+        return False
+
+
+def sweep_stale_workspaces(
+    address: str = "", is_running: Callable[[str], bool] = lambda address: False
+) -> None:
     """Delete leftover cursbreaker_* workspaces from earlier runs that exited
     without cleaning up -- e.g. an OS OOM-kill or power loss, where neither atexit
     nor the hard-exit hook gets to run. Best effort and scoped to our own temp
-    prefix; the live session's dir is skipped, and any dir with files still open
-    (a concurrent instance on Windows) simply fails to delete and is left alone.
+    prefix; the live session's dir is skipped, and so is that of another
+    CursBreaker that is still running (on another port). ``address`` is where this
+    one answers. A workspace holding corrections that were never downloaded is
+    kept, and its jobs are brought back.
 
     Called once at launch (from __main__), never at import -- so parallel test
     workers, each with their own workspace, never sweep one another."""
-    for d in _BASE.parent.glob("cursbreaker_*"):
-        if d != _BASE and d.is_dir():
+    for d in _oldest_first(_BASE.parent.glob("cursbreaker_*")):
+        if d == _BASE or not d.is_dir() or _in_use(d, is_running):
+            continue
+        if _restore_jobs(d):
+            _RESTORED.append(d)
+            shutil.rmtree(d / "stage", ignore_errors=True)  # the uploads; only jobs matter now
+        else:
             shutil.rmtree(d, ignore_errors=True)
+    for workspace in [_BASE, *_RESTORED]:
+        try:
+            (workspace / _ADDRESS_FILE).write_text(address, "utf-8")
+        except OSError:
+            pass  # a full disk: carry on, the user is told once it matters
 
 
 atexit.register(_cleanup_workspace)
@@ -264,6 +318,27 @@ def _count_pages_bg(file_ids: list[str]) -> None:
 _UPLOAD_CHUNK = 1024 * 1024  # stream uploads to disk a MB at a time
 
 
+def _save_upload(f: UploadFile, folder: Path) -> Path:
+    dest = folder / Path(f.filename).name
+    f.file.seek(0)
+    try:
+        with dest.open("wb") as out:
+            shutil.copyfileobj(f.file, out, _UPLOAD_CHUNK)
+    except OSError as exc:
+        # Roll back the partial write and report cleanly instead of a 500 +
+        # traceback. Running out of disk is the common case on a big batch.
+        shutil.rmtree(folder, ignore_errors=True)
+        if exc.errno == errno.ENOSPC:
+            raise HTTPException(
+                507,
+                "Ran out of disk space while staging uploads. Free up space on "
+                "the drive holding the temp folder — or set CURSBREAKER_WORK_DIR "
+                "to a drive with more room — then try again.",
+            ) from exc
+        raise HTTPException(500, f"Could not save upload: {exc.strerror or exc}") from exc
+    return dest
+
+
 @app.post("/api/upload")
 def upload(files: list[UploadFile] = File(...)):
     """Stage uploaded files for transcription.
@@ -288,24 +363,7 @@ def upload(files: list[UploadFile] = File(...)):
         # Stage in a per-upload subdir so the UUID never leaks into output names.
         sub = STAGE_DIR / file_id
         sub.mkdir(parents=True, exist_ok=True)
-        dest = sub / Path(f.filename).name
-        f.file.seek(0)
-        try:
-            with dest.open("wb") as out:
-                shutil.copyfileobj(f.file, out, _UPLOAD_CHUNK)
-        except OSError as exc:
-            # Roll back this file's partial write and report cleanly instead of a
-            # 500 + traceback. Running out of disk is the common case on a big batch.
-            shutil.rmtree(sub, ignore_errors=True)
-            if exc.errno == errno.ENOSPC:
-                raise HTTPException(
-                    507,
-                    "Ran out of disk space while staging uploads. Free up space on "
-                    "the drive holding the temp folder — or set CURSBREAKER_WORK_DIR "
-                    "to a drive with more room — then try again.",
-                ) from exc
-            raise HTTPException(500, f"Could not save upload: {exc.strerror or exc}") from exc
-        STAGED[file_id] = dest
+        STAGED[file_id] = _save_upload(f, sub)
         staged.append({"id": file_id, "name": Path(f.filename).name, "pages": None})
     if not staged:
         raise HTTPException(400, f"No supported files. Allowed: {sorted(SUPPORTED_EXT)}")
@@ -535,8 +593,8 @@ class EstimateRequest(BaseModel):
 @app.post("/api/estimate")
 def estimate(req: EstimateRequest):
     """Free pre-flight estimate of the tokens, and the rough dollars, a run will
-    cost -- before any transcription happens. Uses Gemini's no-charge
-    ``count_tokens`` for input; output is a labelled assumption, and the cost is
+    cost -- before any transcription happens. Uses the service's no-charge
+    token count for input; output is a labelled assumption, and the cost is
     derived automatically from the selected model's published price."""
     paths = [STAGED[i] for i in req.file_ids if i in STAGED]
     if not paths:
@@ -547,7 +605,7 @@ def estimate(req: EstimateRequest):
         settings.mode = req.mode
 
     content = (settings.content_type or "handwriting").lower()
-    # Printed-only runs locally (Tesseract) with no Gemini call -> no token cost.
+    # Printed-only runs locally (Tesseract) with no API call -> no token cost.
     if content == "text":
         return {
             "billable": False,
@@ -588,7 +646,8 @@ def process(req: ProcessRequest):
     settings = load_settings()
     if req.mode in ("one_pass", "two_pass"):
         settings.mode = req.mode
-    if not settings.resolved_api_key():
+    # Printed-only pages are read by Tesseract on this computer, without a key.
+    if settings.content_type != "text" and not settings.resolved_api_key():
         raise HTTPException(
             400,
             f"No {provider_info(settings.provider).label} API key set. Add one "
@@ -598,17 +657,68 @@ def process(req: ProcessRequest):
     # Keep only recognized output kinds; empty (nothing picked, or all unknown)
     # falls through to "create everything" in the pipeline.
     outputs = [o for o in (req.outputs or []) if o in OUTPUT_FORMATS]
+    return _start_job(
+        paths, settings, outputs, skip_text_overlay=req.skip_existing_text_overlay
+    )
 
+
+@app.post("/api/open")
+def open_finished(files: list[UploadFile] = File(...)):
+    """Open scans together with the hOCR files made from them, to correct what was
+    transcribed earlier. No AI service is involved, so it needs no key and costs
+    nothing. A scan and its hOCR file belong together by name; files without their
+    other half are left out, and reported."""
+    folder = STAGE_DIR / uuid.uuid4().hex
+    folder.mkdir(parents=True, exist_ok=True)
+    scans: dict[str, Path] = {}
+    texts: dict[str, Path] = {}
+    for f in files:
+        name = Path(f.filename or "")
+        if name.suffix.lower() == ".hocr":
+            texts[name.stem.lower()] = _save_upload(f, folder)
+        elif is_supported(name):
+            # Given both a scan and the PDF made from it, the scan is the original.
+            if name.stem.lower() not in scans or name.suffix.lower() != ".pdf":
+                scans[name.stem.lower()] = _save_upload(f, folder)
+    finished = {}
+    try:
+        for stem in scans.keys() & texts.keys():
+            finished[scans[stem]] = read_hocr(texts[stem].read_bytes())
+    except ValueError as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(400, f"{texts[stem].name} can't be opened: {exc}.") from exc
+    if not finished:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(
+            400, "Choose each scan together with its .hocr file. The two must have the "
+            "same name, like letter.tif and letter.hocr.",
+        )
+    alone = [{**scans, **texts}[stem].name for stem in sorted(scans.keys() ^ texts.keys())]
+    return {**_start_job(sorted(finished), load_settings(), finished=finished), "left_out": alone}
+
+
+def _start_job(paths, settings: Settings, outputs=None, **options) -> dict:
     job_id = uuid.uuid4().hex
     out_dir = JOBS_DIR / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
+    JOBS[job_id] = _new_job(out_dir, settings, len(paths))
+    threading.Thread(
+        target=_run_job,
+        args=(job_id, paths, settings, out_dir, outputs),
+        kwargs=options,
+        daemon=True,
+    ).start()
+    return {"job_id": job_id}
+
+
+def _new_job(out_dir: Path, settings: Settings, total: int) -> dict:
     # The model is captured at job start so the live cost figure stays anchored
     # to the model actually used, even if the user switches models mid-run.
     model = settings.transcription_model
-    JOBS[job_id] = {
+    return {
         "status": "running",
         "done": 0,                 # legacy file counters (kept for back-compat)
-        "total": len(paths),
+        "total": total,
         "current": "",             # latest step message
         "stage": "",               # latest step's machine tag
         "log": [],                 # append-only activity log (capped)
@@ -625,14 +735,10 @@ def process(req: ProcessRequest):
         "_cancel": False,          # private flag flipped by /api/jobs/{id}/cancel
         "_resume": threading.Event(),  # released by /api/jobs/{id}/resume or /end
         "_resume_action": None,    # "resume" | "end" -- read by the worker on wake
+        "_settings": settings,     # as they were for this run, to write outputs again
+        "_files": [],              # a FinishedFile per file that can be corrected
+        "_lock": threading.Lock(),  # one correction or rewrite at a time
     }
-    threading.Thread(
-        target=_run_job,
-        args=(job_id, paths, settings, out_dir, outputs),
-        kwargs={"skip_text_overlay": req.skip_existing_text_overlay},
-        daemon=True,
-    ).start()
-    return {"job_id": job_id}
 
 
 _LOG_CAP = 500  # keep the most recent N activity-log lines (bounds memory + JSON)
@@ -652,10 +758,13 @@ def _append_log(job: dict, message: str, cap: int = _LOG_CAP) -> None:
     job["log_total"] = job.get("log_total", 0) + 1
 
 
-def _run_job(job_id, paths, settings, out_dir, outputs=None, *, skip_text_overlay=False):
+def _run_job(
+    job_id, paths, settings, out_dir, outputs=None, *, skip_text_overlay=False, finished=None
+):
     job = JOBS[job_id]
     try:
-        provider = make_provider(settings)
+        local = finished or settings.content_type == "text"
+        provider = None if local else make_provider(settings)
         # Expose the provider so a status poll can read its running token total
         # live (per page, as each call returns), not just at file boundaries.
         job["_provider"] = provider
@@ -703,14 +812,19 @@ def _run_job(job_id, paths, settings, out_dir, outputs=None, *, skip_text_overla
             job["pause_reason"] = None
             return "resume" if job.get("_resume_action") == "resume" else "end"
 
-        results = process_batch(
-            paths, provider, settings, out_dir, report, units_total=total_units,
-            unit_counts=unit_counts,
-            should_cancel=lambda: bool(job.get("_cancel")),
-            on_disk_full=on_disk_full,
-            outputs=outputs,
-            skip_text_overlay=skip_text_overlay,
-        )
+        try:
+            results = process_batch(
+                paths, provider, settings, out_dir, report, units_total=total_units,
+                unit_counts=unit_counts,
+                should_cancel=lambda: bool(job.get("_cancel")),
+                on_disk_full=on_disk_full,
+                outputs=outputs,
+                skip_text_overlay=skip_text_overlay,
+                finished=finished,
+            )
+        finally:
+            for scan in finished or ():  # our own copy, and the outputs hold it now
+                shutil.rmtree(scan.parent, ignore_errors=True)
         job["results"] = [
             {
                 "source_name": r.source_name,
@@ -720,18 +834,26 @@ def _run_job(job_id, paths, settings, out_dir, outputs=None, *, skip_text_overla
                 "hocr": _url(job_id, r.hocr_name),
                 "alto": _url(job_id, r.alto_name),
                 "pdf": _url(job_id, r.pdf_name),
-                # Page images back the Preview overlay only -- no download URL
+                # Pages open in the correction screen. They have no download URL
                 # (derivative images aren't a deliverable).
-                "images": [
-                    {"name": n, "preview": f"/api/preview/{job_id}/{n}"}
-                    for n in r.image_names
+                "pages": [
+                    {"name": n, "url": f"/api/pages/{job_id}/{quote(n)}", **progress}
+                    for n, progress in zip(r.image_names, r.progress)
                 ],
+                "undownloaded": False,  # corrected since it was last downloaded
                 "error": r.error,
                 "tokens": _usage_to_dict(r.token_usage, _priced_model(job)),
             }
             for r in results
         ]
-        job["tokens"] = _usage_to_dict(provider.usage, _priced_model(job))
+        job["_files"] = [
+            FinishedFile(
+                result=i, stem=r.stem, pages=r.image_names, names=r.names,
+                ocr_system=r.ocr_system, keeps_own_text=r.keeps_own_text,
+            )
+            for i, r in enumerate(results) if r.error is None
+        ]
+        job["tokens"] = _usage_to_dict(getattr(provider, "usage", None), _priced_model(job))
         # Completed files (if any) are kept and downloadable in every stop case.
         # "stopped" (user ended at a disk-full pause) is distinct from a manual
         # "cancelled" so the UI can explain what happened.
@@ -774,6 +896,7 @@ def _usage_to_dict(usage, model=None) -> dict:
         d["price_input_per_mtok"] = in_rate
         d["price_output_per_mtok"] = out_rate
         d["prices_as_of"] = PRICES_AS_OF
+        d["pricing_url"] = provider_info(pricing.provider).pricing_url
     else:
         d["price_input_per_mtok"] = 0.0
         d["price_output_per_mtok"] = 0.0
@@ -820,7 +943,7 @@ def _public_job(job: dict) -> dict:
 
 
 def _url(job_id, name):
-    return f"/api/download/{job_id}/{name}" if name else None
+    return f"/api/download/{job_id}/{quote(name)}" if name else None
 
 
 @app.get("/api/jobs/{job_id}")
@@ -834,7 +957,7 @@ def job_status(job_id: str):
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str):
     """Request cooperative cancellation of a running job. The worker stops at the
-    next page/file boundary (an in-flight Gemini call can't be interrupted), so
+    next page/file boundary (an in-flight API call can't be interrupted), so
     the status flips to ``cancelled`` shortly after; files already finished stay
     downloadable. A no-op on a job that's already finished."""
     job = JOBS.get(job_id)
@@ -843,11 +966,11 @@ def cancel_job(job_id: str):
     if job["status"] == "running" and not job.get("_cancel"):
         # Acknowledge in the activity log immediately (before the worker reaches
         # a cancel boundary) and explain why it isn't instant. "page" stage means
-        # a Gemini/Tesseract call is in flight and can't be interrupted.
+        # an API or Tesseract call is in flight and can't be interrupted.
         if job.get("stage") == "page":
             msg = ("Cancellation requested — the current page is already being "
-                   "processed by Gemini and can't be interrupted, so this will "
-                   "take effect once the current step finishes.")
+                   "transcribed and can't be interrupted, so this will take "
+                   "effect once the current step finishes.")
         else:
             msg = "Cancellation requested — stopping after the current step finishes."
         _append_log(job, msg)
@@ -886,7 +1009,7 @@ def end_job(job_id: str):
 
 
 # --------------------------------------------------------------------------- #
-# Downloads / preview
+# Downloads
 # --------------------------------------------------------------------------- #
 def _safe_output(job_id: str, name: str) -> Path:
     job = JOBS.get(job_id)
@@ -901,14 +1024,28 @@ def _safe_output(job_id: str, name: str) -> Path:
 
 
 @app.get("/api/download/{job_id}/{name}")
-def download(job_id: str, name: str):
-    return FileResponse(_safe_output(job_id, name), filename=name)
+def download(job_id: str, name: str, probe: bool = False):
+    """One output file, with any corrections in it. ``?probe=1`` only gets it
+    ready, so the page can show a problem instead of navigating to it."""
+    path = _safe_output(job_id, name)
+    job = JOBS[job_id]
+    file, kind = next(
+        ((f, k) for f in job["_files"] for k, output in f.names.items() if output == name),
+        (None, None),
+    )
+    if file:
+        _bring_up_to_date(job, file, {kind})
+    if probe:
+        return {"ok": True}
+    if file:
+        _mark_downloaded(job, [file])
+    return FileResponse(path, filename=name)
 
 
 # Friendly download-type names -> the filename suffixes they map to on disk, for
 # the type-filtered zip (e.g. ?types=hocr,txt). Lets a user grab just the hOCR of
 # a 160-page book instead of the whole archive. Page images aren't here: they're
-# internal scaffolding (preview + PDF), never part of a download.
+# internal scaffolding (correction screen + PDF), never part of a download.
 _TYPE_SUFFIXES = {
     "hocr": (".hocr",),
     "alto": (".alto.xml",),
@@ -955,6 +1092,10 @@ def download_zip(job_id: str, types: str | None = None, probe: bool = False):
             raise HTTPException(400, "Unrecognized download type(s).")
         suffixes = tuple(suf for t in selected for suf in _TYPE_SUFFIXES[t])
 
+    kinds = set(selected or _TYPE_SUFFIXES)
+    corrected = [f for f in job["_files"] if kinds & set(f.names)]
+    for file in corrected:
+        _bring_up_to_date(job, file, kinds)
     files = [
         f for f in sorted(out_dir.iterdir())
         if f.is_file() and f.name.endswith(suffixes)
@@ -1007,6 +1148,7 @@ def download_zip(job_id: str, types: str | None = None, probe: bool = False):
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
         raise
+    _mark_downloaded(job, corrected)
     return FileResponse(
         tmp_path,
         media_type="application/zip",
@@ -1015,41 +1157,161 @@ def download_zip(job_id: str, types: str | None = None, probe: bool = False):
     )
 
 
-@app.get("/api/preview/{job_id}/{name}")
-def preview(job_id: str, name: str):
-    """Draw the hOCR line boxes over the page image so localization is visible."""
-    img_path = _safe_output(job_id, name)
-    out_dir = img_path.parent
-    boxes = _line_boxes_for_image(out_dir, name)
+# --------------------------------------------------------------------------- #
+# Corrections
+# --------------------------------------------------------------------------- #
+class FinishedFile(BaseModel):
+    """A transcribed file, with what it takes to write its outputs again."""
 
-    with Image.open(img_path) as im:
+    result: int                      # its place in job["results"]
+    stem: str
+    pages: list[str]                 # page image names, in order
+    names: dict[str, str]            # output file names, by format
+    ocr_system: str                  # what hOCR and ALTO say made its text
+    keeps_own_text: bool = False     # its PDF never had our text, so stays as it is
+    stale: set[str] = set()          # formats that don't have the corrections yet
+
+
+def _find_page(job_id: str, name: str) -> tuple[dict, FinishedFile]:
+    job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Unknown job.")
+    for file in job["_files"]:
+        if name in file.pages:
+            return job, file
+    raise HTTPException(404, "Unknown page.")
+
+
+@app.get("/api/pages/{job_id}/{name}")
+def get_page(job_id: str, name: str):
+    """One page's lines, for the correction screen."""
+    job, _ = _find_page(job_id, name)
+    return page_view(load_page(Path(job["out_dir"]), name))
+
+
+_SCREEN_SIZE = 2400  # longest side, in pixels: sharp when zoomed, quick to load
+
+
+@app.get("/api/pages/{job_id}/{name}/image")
+def get_page_image(job_id: str, name: str):
+    """The scan the correction screen shows beside those lines."""
+    job, _ = _find_page(job_id, name)
+    with Image.open(Path(job["out_dir"]) / name) as im:
         im = im.convert("RGB")
-        draw = ImageDraw.Draw(im, "RGBA")
-        for (x0, y0, x1, y1) in boxes:
-            draw.rectangle([x0, y0, x1, y1], outline=(220, 30, 90, 255), width=3)
-            draw.rectangle([x0, y0, x1, y1], fill=(220, 30, 90, 28))
+        im.thumbnail((_SCREEN_SIZE, _SCREEN_SIZE))
         buf = io.BytesIO()
-        im.save(buf, format="PNG")
-    return Response(buf.getvalue(), media_type="image/png")
+        im.save(buf, format="JPEG", quality=88)
+    return Response(
+        buf.getvalue(), media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
-def _line_boxes_for_image(out_dir: Path, image_name: str) -> list[tuple[int, int, int, int]]:
-    ns = {"x": XHTML_NS}
-    for hocr in out_dir.glob("*.hocr"):
-        root = etree.fromstring(hocr.read_bytes())
-        for page in root.xpath("//x:div[@class='ocr_page']", namespaces=ns):
-            if f'image "{image_name}"' not in (page.get("title") or ""):
-                continue
-            boxes = []
-            for line in page.xpath(".//x:span[@class='ocr_line']", namespaces=ns):
-                title = line.get("title") or ""
-                for part in title.split(";"):
-                    part = part.strip()
-                    if part.startswith("bbox "):
-                        x0, y0, x1, y1 = (int(v) for v in part[5:].split()[:4])
-                        boxes.append((x0, y0, x1, y1))
-            return boxes
-    return []
+@app.put("/api/pages/{job_id}/{name}")
+def save_page_edits(job_id: str, name: str, edit: PageEdit):
+    """Save a person's corrections to one page. Sent as they work, so it only
+    records them; the output files are written again when next downloaded."""
+    job, file = _find_page(job_id, name)
+    out_dir = Path(job["out_dir"])
+    try:
+        with job["_lock"], Image.open(out_dir / name) as image:
+            page = apply_edits(load_page(out_dir, name), image, edit.lines)
+            save_page(out_dir, page)
+            file.stale = set(file.names) - ({"pdf"} if file.keeps_own_text else set())
+            result = job["results"][file.result]
+            result["pages"][file.pages.index(name)].update(page.progress())
+            result["undownloaded"] = True
+            _save_job(job)
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise HTTPException(
+                507, "Not saved: there is no space left on the disk. Free up space, then try again."
+            ) from exc
+        raise HTTPException(500, f"Not saved: {exc.strerror or exc}") from exc
+    return page_view(page)
+
+
+def _bring_up_to_date(job: dict, file: FinishedFile, kinds) -> None:
+    """Write again any of the output ``kinds`` that corrections have overtaken."""
+    out_dir = Path(job["out_dir"])
+    with job["_lock"]:
+        todo = [k for k in OUTPUT_FORMATS if k in kinds and k in file.stale]
+        pages = [load_page(out_dir, p) for p in file.pages] if todo else []
+        for kind in todo:
+            try:
+                write_outputs(
+                    out_dir / f"{file.stem}.pdf", pages, job["_settings"], out_dir,
+                    ocr_system=file.ocr_system, outputs={kind}, stem=file.stem,
+                )
+            except Exception as exc:
+                if getattr(exc, "errno", None) == errno.ENOSPC:
+                    raise HTTPException(
+                        507, "There is no space left on the disk to write the corrected "
+                        "file. Free up space, then try again.",
+                    ) from exc
+                raise HTTPException(500, f"Couldn't write the corrected file: {exc}") from exc
+            file.stale.discard(kind)
+
+
+def _mark_downloaded(job: dict, files: list[FinishedFile]) -> None:
+    waiting = [f for f in files if job["results"][f.result]["undownloaded"]]
+    for file in waiting:
+        job["results"][file.result]["undownloaded"] = False
+    if waiting:
+        _save_job(job)
+
+
+# ---- surviving a crash or an early exit ------------------------------------
+_JOB_FILE = "job.json"
+
+
+class _SavedJob(BaseModel):
+    """What a finished job needs to be picked up again by a later launch."""
+
+    results: list[dict]
+    files: list[FinishedFile]
+    settings: dict
+    tokens: dict
+
+
+def _has_undownloaded_corrections(job: dict) -> bool:
+    return any(r.get("undownloaded") for r in job.get("results", ()))
+
+
+def _save_job(job: dict) -> None:
+    keys = {info.key_field for info in PROVIDERS.values()}  # never write an API key here
+    saved = _SavedJob(
+        results=job["results"], files=job["_files"], tokens=job["tokens"],
+        settings=job["_settings"].model_dump(exclude=keys),
+    )
+    write_whole(Path(job["out_dir"]) / _JOB_FILE, saved.model_dump_json())
+
+
+def _restore_jobs(workspace: Path) -> bool:
+    """Bring back the jobs of an earlier session whose corrections were never
+    downloaded. True if there were any, so their workspace must be kept."""
+    found = False
+    for record in _oldest_first(workspace.glob(f"jobs/*/{_JOB_FILE}")):
+        try:
+            saved = _SavedJob.model_validate_json(record.read_text("utf-8"))
+            job = _new_job(record.parent, Settings(**saved.settings), len(saved.results))
+        except Exception:
+            continue  # unreadable: nothing to bring back
+        job.update(
+            status="done", results=saved.results, tokens=saved.tokens,
+            restored=True, _files=saved.files,
+        )
+        if _has_undownloaded_corrections(job):
+            JOBS[record.parent.name] = job
+            found = True
+    return found
+
+
+@app.get("/api/session")
+def session():
+    """The job to show when the page opens: the latest one, so that reloading the
+    page (or a restart that brought corrections back) doesn't lose sight of it."""
+    return {"job_id": next(reversed(JOBS), None)}
 
 
 # --------------------------------------------------------------------------- #
@@ -1063,13 +1325,18 @@ def heartbeat(bye: bool = False):
     global _LAST_PING_AT
     now = time.time()
     if bye:
-        _LAST_PING_AT = now - max(0.0, _SHUTDOWN_GRACE - 3.0)
+        _LAST_PING_AT = now - max(0.0, _SHUTDOWN_GRACE - _BYE_GRACE)
     else:
         _LAST_PING_AT = now
     return {"ok": True}
 
 
-_SHUTDOWN_GRACE = 15.0  # seconds without a ping before we quit
+# Seconds without a ping before we quit. Closing the tab says "bye", so this only
+# matters when that never arrives. It has to be patient: browsers slow a hidden
+# tab's timers to one tick a minute, and quitting deletes the workspace.
+_SHUTDOWN_GRACE = 180.0
+# Seconds after a "bye", in which a page that was only reloaded can ping again.
+_BYE_GRACE = 8.0
 _SHUTDOWN_POLL = 2.0  # how often the watchdog checks
 
 
@@ -1123,8 +1390,16 @@ def start_autoshutdown(
     _LAST_PING_AT = None
 
     def loop():
+        global _LAST_PING_AT
+        checked_at = time.time()
         while True:
             time.sleep(poll_seconds)
+            # If far more time passed than we slept, the computer was asleep, and
+            # so was the browser. Don't count that as silence.
+            asleep = time.time() - checked_at - poll_seconds
+            checked_at = time.time()
+            if asleep > 5 and _LAST_PING_AT is not None:
+                _LAST_PING_AT += asleep
             if _should_shutdown(
                 _LAST_PING_AT, grace_seconds, jobs_running=_any_jobs_running()
             ):

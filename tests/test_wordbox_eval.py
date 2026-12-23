@@ -3,8 +3,9 @@
 Measures how accurately a word-localization *strategy* places per-word boxes, so
 future improvements (smarter split, ink-projection segmentation, a real detector)
 are a measured before/after rather than a guess. The strategy under test today is
-the proportional ``split_line_into_words`` synthesis that feeds hOCR, ALTO, and
-the searchable PDF.
+the proportional ``split_line_into_words`` synthesis. hOCR, ALTO, and the
+searchable PDF use it for lines that ``ink`` couldn't settle on the writing
+(``tests/test_ink.py`` measures those it can).
 
 Two metric families:
   * accuracy — per-word IoU vs ground truth. Ground truth is generated

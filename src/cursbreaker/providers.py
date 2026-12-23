@@ -243,24 +243,50 @@ def strip_code_fence(text: str) -> str:
     return text
 
 
+def line_boxes_schema() -> dict:
+    """The JSON schema of a ``LineBoxes`` reply, in the strict form that Claude and
+    OpenAI want: no properties besides the ones it names."""
+    from .models import LineBoxes
+
+    schema = LineBoxes.model_json_schema()
+    for part in (schema, *schema["$defs"].values()):
+        part["additionalProperties"] = False
+    return schema
+
+
+def _whole_items(text: str) -> list:
+    """The complete objects in a JSON list that breaks off somewhere."""
+    decoder = json.JSONDecoder()
+    items = []
+    at = text.find("[")
+    while at >= 0:
+        at = text.find("{", at)
+        if at < 0:
+            break
+        try:
+            item, at = decoder.raw_decode(text, at)
+            items.append(item)
+        except json.JSONDecodeError:
+            at += 1
+    return items
+
+
 def lines_from_json_text(text: str):
     """Line boxes from a raw JSON reply: a bare array, or the ``{"lines": [...]}``
     envelope the object-only structured-output modes produce, fenced or not.
 
-    The text path is a fallback behind each provider's schema-checked mode, so
-    it stays forgiving -- a malformed element is skipped rather than costing the
-    user the whole page."""
+    Forgiving, because a page has been paid for: a malformed element is skipped,
+    and a reply that was cut off at the output limit gives the lines it does
+    hold. (The Claude and OpenAI SDKs' own parsers raise on one.)"""
     from .models import LineBox
 
     text = strip_code_fence(text)
-    if not text:
-        return []
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return []
+        data = _whole_items(text)
     if isinstance(data, dict):
-        data = data.get("lines") or []
+        data = data.get("lines")
     if not isinstance(data, list):
         return []
     out = []
