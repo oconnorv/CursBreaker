@@ -62,14 +62,17 @@ FALLBACK_MODELS = _catalogued_models()
 
 
 class TranscriptionProvider(Protocol):
-    def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str: ...
+    # ``note`` is added to what the service is asked, for a page that needs it.
+    def transcribe_text(
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
+    ) -> str: ...
 
     def detect_lines(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]: ...
 
     def transcribe_with_boxes(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]: ...
 
     def list_models(self) -> list[str]: ...
@@ -191,21 +194,23 @@ class GeminiProvider:
 
     # -- public API ---------------------------------------------------------
 
-    def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str:
+    def transcribe_text(
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
+    ) -> str:
         resp = self._generate(
             self.settings.transcription_model,
-            PROMPT_TRANSCRIBE,
+            PROMPT_TRANSCRIBE + note,
             image_png,
             mime,
         )
         return (getattr(resp, "text", "") or "").strip()
 
     def detect_lines(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
         resp = self._generate(
             self.settings.detection_model,
-            PROMPT_DETECT,
+            PROMPT_DETECT + note,
             image_png,
             mime,
             schema=list[LineBox],
@@ -213,11 +218,11 @@ class GeminiProvider:
         return _parse_lineboxes(resp)
 
     def transcribe_with_boxes(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
         resp = self._generate(
             self.settings.transcription_model,
-            PROMPT_ONE_PASS,
+            PROMPT_ONE_PASS + note,
             image_png,
             mime,
             schema=list[LineBox],
@@ -426,16 +431,18 @@ class MockProvider:
         self.usage = TokenUsage()
         self.stopped_early = False
 
-    def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str:
+    def transcribe_text(
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
+    ) -> str:
         return "\n".join(self._LINES)
 
     def detect_lines(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
         return self._boxes()
 
     def transcribe_with_boxes(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
         return self._boxes()
 

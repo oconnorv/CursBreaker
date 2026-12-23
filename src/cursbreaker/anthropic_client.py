@@ -91,20 +91,22 @@ class AnthropicProvider:
 
     # -- public API ---------------------------------------------------------
 
-    def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str:
-        resp = self._call(PROMPT_TRANSCRIBE, image_png, mime)
+    def transcribe_text(
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
+    ) -> str:
+        resp = self._call(PROMPT_TRANSCRIBE + note, image_png, mime)
         parts = [b.text for b in resp.content if getattr(b, "type", "") == "text"]
         return "\n".join(parts).strip()
 
     def detect_lines(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
-        return self._lines(PROMPT_DETECT, image_png, mime)
+        return self._lines(PROMPT_DETECT + note, image_png, mime)
 
     def transcribe_with_boxes(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
-        return self._lines(PROMPT_ONE_PASS, image_png, mime)
+        return self._lines(PROMPT_ONE_PASS + note, image_png, mime)
 
     def list_models(self) -> list[str]:
         try:

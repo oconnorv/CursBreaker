@@ -11,6 +11,8 @@ Two families of models live here:
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from pydantic import BaseModel
 
 # Word confidence of a line a person has vouched for. The pipeline itself never
@@ -82,6 +84,15 @@ class PixelBox(BaseModel):
             x1=round(self.x1 * sx), y1=round(self.y1 * sy),
         )
 
+    def turned(self, degrees: int, width: int = 0, height: int = 0) -> PixelBox:
+        """Where this box is once its page, ``width`` by ``height``, has been turned
+        clockwise by a multiple of 90 degrees."""
+        box = self
+        for _ in range(degrees % 360 // 90):
+            box = PixelBox(x0=height - box.y1, y0=box.x0, x1=height - box.y0, y1=box.x1)
+            width, height = height, width
+        return box
+
 
 class OcrWord(BaseModel):
     """A word with a real (engine-provided) bounding box and confidence."""
@@ -104,6 +115,10 @@ class TranscribedLine(BaseModel):
     # ``box`` in proportion to word length.
     words: list[OcrWord] | None = None
 
+    # How far the page has to be turned clockwise to read this line: 90 or 270
+    # degrees for writing at right angles to the rest, 180 if it is upside down.
+    turned: int = 0
+
     # Identifies the line within its page while a person is correcting it.
     id: int = 0
     # What that person needs to know about it:
@@ -113,6 +128,8 @@ class TranscribedLine(BaseModel):
     second_reading: str = ""
     # The transcription left a blank line before this one.
     new_paragraph: bool = False
+    # The first line of another column of print, or of writing that runs another way.
+    new_block: bool = False
     # Only the locating pass saw this line (a letterhead, a page number). It is
     # searchable in hOCR/ALTO/PDF but not part of the plain text.
     is_extra: bool = False
@@ -176,13 +193,28 @@ class PageResult(BaseModel):
         Paragraph breaks are kept. Lines only the locating pass saw stay out, as
         they did before, unless a person has since confirmed them."""
         out: list[str] = []
-        for line in self.lines:
-            if not line.text.strip() or (line.is_extra and not line.checked):
-                continue
+        for line in self.lines_without(
+            lambda line: not line.text.strip() or (line.is_extra and not line.checked)
+        ):
             if line.new_paragraph and out:
                 out.append("")
             out.append(line.text)
         return "\n".join(out)
+
+    def lines_without(self, left_out: Callable[[TranscribedLine], bool]) -> list[TranscribedLine]:
+        """The lines but for some. A paragraph or a column that began with one of
+        those begins with the next line instead."""
+        kept: list[TranscribedLine] = []
+        paragraph = block = False
+        for line in self.lines:
+            paragraph, block = paragraph or line.new_paragraph, block or line.new_block
+            if left_out(line):
+                continue
+            if (paragraph, block) != (line.new_paragraph, line.new_block):
+                line = line.model_copy(update={"new_paragraph": paragraph, "new_block": block})
+            kept.append(line)
+            paragraph = block = False
+        return kept
 
 
 class FinishedText(BaseModel):

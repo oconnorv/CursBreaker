@@ -58,7 +58,8 @@ _MIN_PITCH = 6
 def _binarize(gray: np.ndarray) -> np.ndarray:
     """True where there is ink. The threshold follows the local brightness and
     contrast (Sauvola's method), so stains, shadows and faded areas don't read
-    as writing and the dark surround of a microfilm frame stays empty."""
+    as writing. Ink also has to be a little darker than what is around it, or
+    the noise in the black surround of a scan would pass for writing."""
     h, w = gray.shape
     size = max(15, h // 40) | 1
     padded = np.pad(gray, size // 2 + 1, mode="edge").astype(np.float64)
@@ -70,7 +71,7 @@ def _binarize(gray: np.ndarray) -> np.ndarray:
 
     mean = local_mean(padded)
     spread = np.sqrt(np.maximum(0, local_mean(padded * padded) - mean * mean))
-    return gray < mean * (1 + 0.2 * (spread / 128 - 1))
+    return gray < np.minimum(mean * (1 + 0.2 * (spread / 128 - 1)), mean - 8)
 
 
 def _long_runs(mask: np.ndarray, length: int) -> np.ndarray:
@@ -468,14 +469,10 @@ class _Option:
 
 
 def _options(page: _Page, words: list[str], box: tuple, reach: float, pull: float) -> list[_Option]:
-    """The rows within ``reach`` of ``box`` that ``words`` could sit on. ``pull``
-    is how strongly the line is held to the position it came with."""
+    """The rows within ``reach`` of the middle of ``box`` that ``words`` could sit
+    on, between its two ends. ``pull`` is how strongly the line is held to the
+    position it came with."""
     x0, y0, x1, y1 = box
-    # Look a little beyond the box sideways, and further when it is plainly too
-    # narrow for the text.
-    slack = max(page.pitch * 0.8, 0.03 * page.width)
-    short = max(0.0, page.letter * _units(words) * 0.85 - (x1 - x0))
-    x0, x1 = max(0, x0 - slack), min(page.width, x1 + slack + short)
     middle = (y0 + y1) / 2
     rows = _rows_near(page, middle, x0, x1, reach)
     strongest = max((r[1] for r in rows), default=0.0)
@@ -513,9 +510,13 @@ def _choose_rows(page: _Page, lines: list[TranscribedLine], estimated: list[bool
         if estimated[i]:  # nothing is known about where across the page it sits
             near = boxes[max(0, i - 3):i + 4]
             box = (min(n[0] for n in near), box[1], max(n[2] for n in near), box[3])
-        options.append(_options(
-            page, _left_to_right(line.text), box, _REACH, pull=0.10 if estimated[i] else 0.25
-        ))
+        words = _left_to_right(line.text)
+        # Look a little beyond the box sideways, and further when it is plainly too
+        # narrow for the text.
+        slack = max(page.pitch * 0.8, 0.03 * page.width)
+        short = max(0.0, page.letter * _units(words) * 0.85 - (box[2] - box[0]))
+        wide = (max(0, box[0] - slack), box[1], min(page.width, box[2] + slack + short), box[3])
+        options.append(_options(page, words, wide, _REACH, pull=0.10 if estimated[i] else 0.25))
     best = [o.cost for o in options[0]]
     back: list[list[int]] = []
     for i in range(1, len(options)):
@@ -606,12 +607,11 @@ def refit_words(image: Image.Image, lines: list[TranscribedLine], which: Collect
     if not page.usable:
         return
     for line in todo:
-        x0, y0, x1, y1 = page.to_work(line.box)
-        rows = _rows_near(page, (y0 + y1) / 2, x0, x1, max(0.4, (y1 - y0) / page.pitch / 2))
-        if not rows:
-            continue
-        y = max(rows, key=lambda r: r[1])[0]
-        fit = _best_fit(page, _left_to_right(line.text), _follow_row(page, y, x0, x1), x0)
+        box = page.to_work(line.box)
+        # Not simply the row with the most ink: lines written across add to that.
+        fit = min(_options(
+            page, _left_to_right(line.text), box, max(0.4, (box[3] - box[1]) / page.pitch / 2), pull=0.25
+        ), key=lambda o: o.cost).fit
         if fit and fit.cost <= _POOR_FIT:
             _attach_words(page, line, fit)
             for word in line.words:

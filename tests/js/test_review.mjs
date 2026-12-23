@@ -42,7 +42,7 @@ const passTime = async (ms) => {
 };
 const settle = async () => { for (let i = 0; i < 20; i++) await null; };
 
-const LINE = (id, text) => ({ id, text, box: [10, 10, 60, 30], words: [[10, 10, 60, 30]], checked: false, doubt: "", second_reading: [] });
+const LINE = (id, text) => ({ id, text, box: [10, 10, 60, 30], turned: 0, words: [[10, 10, 60, 30]], checked: false, doubt: "", second_reading: [] });
 let pages, requests, waiting, answer, asked;
 function reset() {
   pages = {
@@ -204,6 +204,33 @@ check("and no longer counted", file.pages[0].lines === 1, file.pages[0]);
 run("ACTIONS").restore(run("review.lines[1]"));
 await passTime(700);
 check("Undo brings it back", sent.lines[1].text === "second" && file.pages[0].lines === 2, sent.lines[1]);
+
+// --- writing that runs up the page ------------------------------------------------ //
+await open();
+answer = async (url, body) => { sent = body; return working(url, body); };
+const upright = run("review.lines[0]"), across = run("review.lines[1]");
+Object.assign(across, { text: "in margin", turned: 90, box: [10, 20, 20, 90], words: [[10, 60, 20, 90], [10, 20, 20, 55]] });
+let selected;
+run("fieldOf")(across).setSelectionRange = (from, to) => { selected = across.text.slice(from, to); };
+run("pickWord")(across, [15, 85]);
+check("the word at the foot of the page is the first", selected === "in", selected);
+run("pickWord")(across, [15, 30]);
+check("and the one further up the second", selected === "margin", selected);
+run("addLine")(across);
+check("a line added below it is to its right, and runs the same way",
+  run("drawing.box").join() === "20,20,30,90" && run("drawing.line.turned") === 90, run("drawing"));
+key("Enter");
+run("ACTIONS").turn(across);
+await passTime(700);
+check("the direction is saved, and can be changed", sent.lines.map((l) => l.turned).join() === "0,180,90", sent.lines);
+run("startDrawing")(upright);
+run("drawing").box = [2, 5, 12, 95];
+key("Enter");
+check("writing in a tall, narrow box is taken to run up the page", upright.turned === 90 && upright.words.length === 0, upright);
+run("startDrawing")(upright);
+run("drawing").box = [2, 5, 92, 15];
+key("Enter");
+check("and in a wide one not any more", upright.turned === 0, upright);
 
 console.log(failures === 0 ? "\nALL PASSED" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

@@ -132,6 +132,18 @@ def test_a_reply_cut_off_at_the_limit_keeps_its_complete_lines():
     assert not prov.stopped_early
 
 
+@pytest.mark.parametrize("ask", ["transcribe_text", "detect_lines", "transcribe_with_boxes"])
+def test_a_note_about_the_page_is_part_of_every_prompt(ask):
+    from types import SimpleNamespace
+
+    asked = []
+    prov, _ = _provider("gemini-3.1-pro-preview", None)
+    prov.client.models.generate_content = lambda model, contents, config: (
+        asked.append(contents) or SimpleNamespace(text="[]", parsed=None))
+    getattr(prov, ask)(b"img", note=" Mind the margin.")
+    assert [" Mind the margin." in c for c in asked[0] if isinstance(c, str)] == [True]
+
+
 def test_dead_model_is_remembered_and_skipped_next_call():
     from types import SimpleNamespace
 

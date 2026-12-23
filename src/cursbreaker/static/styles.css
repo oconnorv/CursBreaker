@@ -262,7 +262,7 @@ input[type=text], input[type=password], input[type=number], select, input:not([t
   background: rgba(37,194,129,.12); border: 1px solid rgba(37,194,129,.45); color: var(--ok-ink); }
 .key-info[hidden] { display: none; }
 .key-info.warn { background: rgba(255,107,107,.12); border-color: rgba(255,107,107,.5); color: var(--err-ink); }
-.key-info .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+.key-info .mono, .hint .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; overflow-wrap: anywhere; }
 .key-info .glyph { font-weight: 700; font-size: 15px; line-height: 1; }
 
 /* Disk-full pause: a full-width alert inside the progress card (overrides
@@ -475,6 +475,7 @@ html:has(.review[open]) { overflow: hidden; }
 .review-sheet rect, .strip rect { fill: transparent; stroke: #6a49ff; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .review-sheet .checked { stroke: #0b6b45; }
 .review-sheet .doubtful { stroke: #a83200; stroke-width: 2; stroke-dasharray: 7 4; }
+.review-sheet .across { opacity: .3; }
 .review-sheet .current, .review-sheet .drawn { stroke-width: 3; }
 .review-sheet .drawn { fill: rgba(106, 73, 255, .12); }
 .review-sheet .word, .strip .word { stroke: none; fill: #ffd84d; mix-blend-mode: multiply; }  /* like a marker pen */
@@ -505,6 +506,7 @@ html:has(.review[open]) { overflow: hidden; }
 @media (max-width: 800px) {
   .review-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 38% minmax(0, 1fr); }
   .review-scan { border-right: none; border-bottom: 1px solid var(--border); }
+  .line-tools .btn { padding-inline: 8px; }
 }
 
 /* Respect users who prefer less motion. */

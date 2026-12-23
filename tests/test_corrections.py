@@ -43,10 +43,10 @@ class Reader:
         self.boxes[1].text = "sent down a Bannel of Flour to"
         self.boxes.append(LineBox(text="page 7", box_2d=[930, 850, 950, 930]))
 
-    def transcribe_text(self, image_png, mime="image/png"):
+    def transcribe_text(self, image_png, mime="image/png", note=""):
         return "\n".join(LETTER)
 
-    def detect_lines(self, image_png, mime="image/png"):
+    def detect_lines(self, image_png, mime="image/png", note=""):
         return self.boxes
 
 

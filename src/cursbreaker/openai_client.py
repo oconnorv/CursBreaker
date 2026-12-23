@@ -85,23 +85,25 @@ class OpenAIProvider:
 
     # -- public API ---------------------------------------------------------
 
-    def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str:
+    def transcribe_text(
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
+    ) -> str:
         resp = self._run(
             lambda: self.client.responses.create(
-                **self._request_kwargs(PROMPT_TRANSCRIBE, image_png, mime)
+                **self._request_kwargs(PROMPT_TRANSCRIBE + note, image_png, mime)
             )
         )
         return (getattr(resp, "output_text", "") or "").strip()
 
     def detect_lines(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
-        return self._lines(PROMPT_DETECT, image_png, mime)
+        return self._lines(PROMPT_DETECT + note, image_png, mime)
 
     def transcribe_with_boxes(
-        self, image_png: bytes, mime: str = "image/png"
+        self, image_png: bytes, mime: str = "image/png", note: str = ""
     ) -> list[LineBox]:
-        return self._lines(PROMPT_ONE_PASS, image_png, mime)
+        return self._lines(PROMPT_ONE_PASS + note, image_png, mime)
 
     def list_models(self) -> list[str]:
         """Text-capable models this key can reach. The dropdown is the curated

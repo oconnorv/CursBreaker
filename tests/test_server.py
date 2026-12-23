@@ -463,14 +463,10 @@ def test_tesseract_status_endpoint_reports_availability():
     r = client.get("/api/tesseract")
     assert r.status_code == 200
     body = r.json()
-    assert "available" in body and isinstance(body["available"], bool)
-    assert "languages" in body and isinstance(body["languages"], list)
-    # Richer diagnostics so the UI can explain *which* piece is missing.
-    for key in ("wrapper_present", "binary_found", "cmd_path", "version",
-                "error", "install_hint"):
-        assert key in body
-    assert isinstance(body["wrapper_present"], bool)
-    assert isinstance(body["binary_found"], bool)
+    if body["available"]:
+        assert body["version"] and body["languages"] == ["eng"] and body["languages_dir"]
+    else:
+        assert "Tesseract" in body["error"]
 
 
 def test_content_type_round_trips_through_settings_api():
@@ -1279,7 +1275,7 @@ def test_printed_only_needs_no_api_key(png_path, monkeypatch):
     from cursbreaker.models import PixelBox, TranscribedLine
 
     line = TranscribedLine(text="hello world", box=PixelBox(x0=50, y0=50, x1=120, y1=62))
-    monkeypatch.setattr(tesseract_client, "require_available", lambda settings: None)
+    monkeypatch.setattr(tesseract_client, "require_available", lambda: None)
     monkeypatch.setattr(tesseract_client, "transcribe_page", lambda image, lang: [line])
     client.post("/api/settings", json={"content_type": "text"})
     client.delete("/api/settings/api-key")

@@ -13,11 +13,16 @@ let saveTimer = null;
 
 const rowOf = (line) => $("review-lines").querySelector(`[data-id="${line.id}"]`);
 const fieldOf = (line) => rowOf(line).querySelector(".line-text");
+const markedOf = (line) => rowOf(line).querySelector(".strip .marked");
 const lineOf = (el) => {
   const row = el.closest("[data-id]");
   return row && review.lines.find((l) => l.id === Number(row.dataset.id));
 };
 const written = (lines) => lines.filter((l) => l.text.trim());
+// A box once the page has been turned clockwise about its top left corner. Turned
+// by a line's `turned`, any line runs from left to right.
+const turnBox = ([x0, y0, x1, y1], by) =>
+  by ? turnBox([-y1, x0, -y0, x1], by - 90) : [x0, y0, x1, y1];
 
 function tell(message) {
   $("review-saving").hidden = true;
@@ -90,7 +95,8 @@ function showProgress() {
 // ---- saving -------------------------------------------------------------- //
 
 const pageAsEdited = () => ({
-  lines: review.lines.map(({ id, text, box, checked }) => ({ id, text, box, checked })),
+  lines: review.lines.map(
+    ({ id, text, box, turned, checked }) => ({ id, text, box, turned, checked })),
 });
 
 // The person has changed `line`, which also means they have looked at it.
@@ -141,7 +147,8 @@ function update(page, sent) {
   for (const { id, words, second_reading } of page.lines) {
     const line = review.lines.find((l) => l.id === id);
     const was = sent.find((l) => l.id === id);
-    if (line.text !== was.text || String(line.box) !== String(was.box)) continue;
+    if (line.text !== was.text || line.turned !== was.turned
+        || String(line.box) !== String(was.box)) continue;
     Object.assign(line, { words, second_reading });
     showNote(line);
   }
@@ -154,7 +161,7 @@ const scan = () => `<image href="${review.file.pages[review.index].url}/image"
   width="${review.width}" height="${review.height}" />`;
 
 function lineRow(line) {
-  const [x0, y0, x1, y1] = line.box;
+  const [x0, y0, x1, y1] = turnBox(line.box, line.turned);
   const pad = (y1 - y0) * 0.2;  // show letters that reach out of the box
   const w = x1 - x0 + 2 * pad, h = y1 - y0 + 2 * pad;
   const li = document.createElement("li");
@@ -163,7 +170,8 @@ function lineRow(line) {
   li.innerHTML = `
     <div class="line-body">
       <svg class="strip" viewBox="${x0 - pad} ${y0 - pad} ${w} ${h}" style="aspect-ratio: ${w} / ${h}"
-           preserveAspectRatio="xMinYMid meet" aria-hidden="true">${scan()}<g></g></svg>
+           preserveAspectRatio="xMinYMid meet" aria-hidden="true"
+        ><g transform="rotate(${line.turned})">${scan()}<g class="marked"></g></g></svg>
       <div class="line-row">
         <input type="text" class="line-text" dir="auto" spellcheck="false" autocomplete="off"
                autocapitalize="off" aria-describedby="note-${line.id}" />
@@ -172,6 +180,7 @@ function lineRow(line) {
       <div class="line-tools" role="group">
         <b class="line-number"></b>
         <button type="button" class="btn small" data-do="draw">Redraw box</button>
+        <button type="button" class="btn small" data-do="turn">Turn writing</button>
         <button type="button" class="btn small" data-do="add">Add line below</button>
         <button type="button" class="btn small" data-do="remove">Remove line</button>
       </div>
@@ -179,6 +188,8 @@ function lineRow(line) {
     </div>
     <p class="line-removed" hidden>Line removed.
       <button type="button" class="btn small" data-do="restore">Undo</button></p>`;
+  // Only for writing that may not be upright here. The software's own lines are.
+  li.querySelector("[data-do=turn]").hidden = !line.guessed && x1 - x0 >= y1 - y0;
   li.querySelector(".line-text").value = line.text;
   li.querySelector(".line-text").setSelectionRange(0, 0);  // reading starts at the first word
   li.querySelector(".line-checked input").checked = line.checked;
@@ -238,11 +249,15 @@ function wordAtCursor() {
   return current.words[Math.min(before.split(/\s+/).length, words.length) - 1];
 }
 
-// Select the word written at `x`, so that typing replaces it.
-function pickWord(line, x) {
+// Select the word written at a point on the page, so that typing replaces it.
+function pickWord(line, [x, y]) {
   const words = [...line.text.matchAll(/\S+/g)];
   if (words.length !== (line.words || []).length) return;
-  const away = line.words.map(([x0, , x1]) => Math.max(x0 - x, x - x1, 0));
+  const [at] = turnBox([x, y, x, y], line.turned);
+  const away = line.words.map((box) => {
+    const [x0, , x1] = turnBox(box, line.turned);
+    return Math.max(x0 - at, at - x1, 0);
+  });
   const { index, 0: word } = words[away.indexOf(Math.min(...away))];
   fieldOf(line).setSelectionRange(index, index + word.length);
   drawBoxes();
@@ -261,6 +276,12 @@ const ACTIONS = {
     }
   },
   draw: startDrawing,
+  turn(line) {
+    Object.assign(line, { turned: (line.turned + 90) % 360, guessed: true });
+    showAfresh(line);
+    goTo(line);  // only the current line's buttons can be used
+    rowOf(line).querySelector("[data-do=turn]").focus();
+  },
   add: addLine,
   // A line without text is left out of every file.
   remove(line) {
@@ -277,6 +298,15 @@ const ACTIONS = {
   },
 };
 
+// The line has another piece of the scan now, or the same one turned.
+function showAfresh(line) {
+  line.words = [];
+  if (current === line) current = null;
+  rowOf(line).replaceWith(lineRow(line));
+  numberLines();
+  edited(line);
+}
+
 function showRemoved(line) {
   const removed = line.removed !== undefined;
   rowOf(line).querySelector(".line-body").hidden = removed;
@@ -288,12 +318,14 @@ function addLine(after) {
   const { width, height, lines } = review;
   const line = {
     id: 1 + Math.max(0, ...lines.map((l) => l.id)),
-    text: "", words: [], checked: true,
+    text: "", words: [], checked: true, turned: after ? after.turned : 0,
   };
-  if (after) {
-    const [x0, y0, x1, y1] = after.box;
-    const top = Math.min(y1, height - (y1 - y0));
-    line.box = [x0, top, x1, top + y1 - y0];
+  if (after) {  // below it, as one reads it, but still on the page
+    const [x0, y0, x1, y1] = turnBox(after.box, after.turned);
+    const box = turnBox([x0, y1, x1, 2 * y1 - y0], 360 - after.turned);
+    const dx = Math.max(0, -box[0]) - Math.max(0, box[2] - width);
+    const dy = Math.max(0, -box[1]) - Math.max(0, box[3] - height);
+    line.box = box.map((v, i) => v + (i % 2 ? dy : dx));
   } else {
     line.box = [0.05, 0.05, 0.95, 0.09].map((v, i) => Math.round(v * (i % 2 ? height : width)));
   }
@@ -306,16 +338,22 @@ function addLine(after) {
 
 // ---- the scan ------------------------------------------------------------ //
 
+// Whether a line runs another way than the current one. Where lines are written
+// across each other, those stay in the background.
+const isAcross = (line) => Boolean(current) && line.turned !== current.turned;
+
 function drawBoxes() {
   const rect = ([x0, y0, x1, y1], look) =>
     `<rect class="${look}" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" />`;
-  const look = (l) => l === current ? "current" : l.checked ? "checked" : l.doubt ? "doubtful" : "";
+  const look = (l) =>
+    (l === current ? "current" : l.checked ? "checked" : l.doubt ? "doubtful" : "")
+    + (isAcross(l) ? " across" : "");
   const word = wordAtCursor();
   $("review-boxes").innerHTML = review.lines
     .filter((l) => l.removed === undefined && !(drawing && drawing.line === l))
     .map((l) => rect(l.box, look(l))).join("")
     + (drawing ? rect(drawing.box, "drawn") : word ? rect(word, "word") : "");
-  if (current) rowOf(current).querySelector(".strip g").innerHTML = word ? rect(word, "word") : "";
+  if (current) markedOf(current).innerHTML = word ? rect(word, "word") : "";
 }
 
 // Bring the current line to the middle of the scan.
@@ -346,14 +384,17 @@ function pointIn(svg, event) {
 function pickFromScan(event) {
   if (drawing) return;
   const [x, y] = pointIn($("review-sheet"), event);
-  const middle = ({ box: [, y0, , y1] }) => Math.abs(y - (y0 + y1) / 2);
+  const middle = ({ box, turned }) => {  // how far the click is from the middle of a line
+    const [, y0, , y1] = turnBox(box, turned), [, at] = turnBox([x, y, x, y], turned);
+    return Math.abs(at - (y0 + y1) / 2);
+  };
   const [line] = review.lines
     .filter(({ box: [x0, y0, x1, y1], removed }) =>
       removed === undefined && x >= x0 && x <= x1 && y >= y0 && y <= y1)
-    .sort((a, b) => middle(a) - middle(b));
+    .sort((a, b) => isAcross(a) - isAcross(b) || middle(a) - middle(b));
   if (!line) return;
   goTo(line);
-  pickWord(line, x);
+  pickWord(line, [x, y]);
 }
 
 // ---- drawing a line's box ------------------------------------------------ //
@@ -379,12 +420,13 @@ function stopDrawing(keep) {
   $("review-pane").setAttribute("role", "group");
   if (keep) {
     line.box = box.map(Math.round);
-    line.words = [];
     if (line.doubt === "position") line.doubt = "";
-    if (current === line) current = null;
-    rowOf(line).replaceWith(lineRow(line));  // its piece of the scan is a different one now
-    numberLines();
-    edited(line);
+    const [x0, y0, x1, y1] = turnBox(line.box, line.turned);
+    // As tall as that, it runs up the page (or, if it did before, no longer).
+    if (y1 - y0 > 4 * (x1 - x0)) {
+      Object.assign(line, { turned: line.turned % 180 ? 0 : 90, guessed: true });
+    }
+    showAfresh(line);
   }
   goTo(line);
 }
@@ -427,7 +469,7 @@ function wireReview() {
     if (!line || line === current) return;
     if (current && rowOf(current)) {
       rowOf(current).classList.remove("current");
-      rowOf(current).querySelector(".strip g").innerHTML = "";
+      markedOf(current).innerHTML = "";
     }
     current = line;
     rowOf(line).classList.add("current");
@@ -449,7 +491,7 @@ function wireReview() {
     if (button) ACTIONS[button.dataset.do](line);
     else if (strip) {
       fieldOf(line).focus({ preventScroll: true });
-      pickWord(line, pointIn(strip, e)[0]);
+      pickWord(line, pointIn(strip.firstElementChild, e));
     } else if (e.target.matches(".line-text")) drawBoxes();
   });
   list.addEventListener("keyup", (e) => { if (e.target.matches(".line-text")) drawBoxes(); });

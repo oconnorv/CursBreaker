@@ -24,7 +24,17 @@ dependencies = [
     "anthropic>=1.0",
     "openai>=2.0",
     "platformdirs>=4.0",
-    "pytesseract>=0.3.10",
+    # Tesseract itself, which reads print. Everything else works without it, on the
+    # computers it isn't ready-made for: Windows on ARM, and macOS before 15. (Those
+    # are listed by their Darwin release. pip 24 and 25 stop with an error when told
+    # to compare the names of Linux releases with a version.)
+    """tesserocr>=2.13.0; \
+    (sys_platform != "win32" or platform_machine == "AMD64") and \
+    (sys_platform != "darwin" or platform_release not in "\
+    20.0.0 20.1.0 20.2.0 20.3.0 20.4.0 20.5.0 20.6.0 \
+    21.0.0 21.1.0 21.2.0 21.3.0 21.4.0 21.5.0 21.6.0 \
+    22.0.0 22.1.0 22.2.0 22.3.0 22.4.0 22.5.0 22.6.0 \
+    23.0.0 23.1.0 23.2.0 23.3.0 23.4.0 23.5.0 23.6.0")""",
 ]
 
 [project.optional-dependencies]
@@ -37,7 +47,7 @@ cursbreaker = "cursbreaker.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cursbreaker = ["static/*", "fonts/*"]
+cursbreaker = ["static/*", "fonts/*", "tessdata/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

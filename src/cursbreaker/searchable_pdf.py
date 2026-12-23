@@ -42,12 +42,23 @@ def _overlay_font() -> pymupdf.Font:
 
 
 def _iter_overlay_words(page_result: PageResult):
-    """Yield ``(word, box)`` for every word on the page, from the same source as
-    hOCR and ALTO so all three put a word in the same place."""
+    """Yield ``(word, box, turned)`` for every word on the page, from the same source
+    as hOCR and ALTO so all three put a word in the same place. ``turned`` is how far
+    the page has to be turned clockwise to read it."""
     for line in page_result.lines:
         for word, box, _ in word_boxes_for_line(line):
             if box.x1 > box.x0 and box.y1 > box.y0:
-                yield word, box
+                yield word, box, line.turned
+
+
+def _turned_back(turned: int, page: pymupdf.Rect) -> pymupdf.Matrix:
+    """From places on a page that has been turned clockwise by this many degrees to
+    the same places on the page as it is."""
+    return {
+        90: pymupdf.Matrix(0, -1, 1, 0, 0, page.height),
+        180: pymupdf.Matrix(-1, 0, 0, -1, page.width, page.height),
+        270: pymupdf.Matrix(0, 1, -1, 0, page.width, 0),
+    }.get(turned, pymupdf.Identity)
 
 
 def _overlay_text(pdf_page, page_result: PageResult) -> None:
@@ -56,7 +67,8 @@ def _overlay_text(pdf_page, page_result: PageResult) -> None:
     Box coordinates are in the OCR image's pixel space (the upright render the
     model saw); we scale them to the page's displayed size, then map them through
     the derotation matrix for pages stored with a rotation (placement verified
-    for 90/180/270).
+    for 90/180/270). Words that run up or down the page are worked out with the
+    page turned so that they are upright.
 
     What a PDF viewer highlights is the font's rectangle around the word, not our
     box. So each word is sized to make that rectangle exactly as tall as its box
@@ -83,50 +95,57 @@ def _overlay_text(pdf_page, page_result: PageResult) -> None:
 
     shape = pdf_page.new_shape()
     other_scripts = []
-    for word, box in _iter_overlay_words(page_result):
+    for word, box, turned in _iter_overlay_words(page_result):
+        back = _turned_back(turned, rect)
+        place = pymupdf.Rect(box.x0 * sx, box.y0 * sy, box.x1 * sx, box.y1 * sy) * ~back
         if not all(font.has_glyph(ord(c)) for c in word):
-            other_scripts.append((word, box))
+            other_scripts.append((word, place, turned))
             continue
-        size = (box.y1 - box.y0) * sy / (font.ascender - font.descender)
+        size = place.height / (font.ascender - font.descender)
         natural = font.text_length(word, size)
         if size <= 0 or natural <= 0:
             continue
-        stretch = (box.x1 - box.x0) * sx / natural
+        stretch = place.width / natural
         # The baseline, high enough above the box's bottom to leave room for tails.
-        point = pymupdf.Point(box.x0 * sx, box.y1 * sy + font.descender * size) * derot
-        along = pymupdf.Matrix(stretch, 1) if rot in (0, 180) else pymupdf.Matrix(1, stretch)
+        point = pymupdf.Point(place.x0, place.y1 + font.descender * size) * back * derot
+        angle = (rot + turned) % 360
+        along = pymupdf.Matrix(stretch, 1) if angle in (0, 180) else pymupdf.Matrix(1, stretch)
         # PDF text is stored in the order it's seen, left to right.
         seen = word[::-1] if runs_right_to_left(word) else word
         shape.insert_text(
             point, seen + " ", fontsize=size, fontname=name,
-            render_mode=3, rotate=rot, morph=(point, along),
+            render_mode=3, rotate=angle, morph=(point, along),
         )
     shape.commit()
     if other_scripts:
-        _overlay_other_scripts(pdf_page, other_scripts, sx, sy)
+        _overlay_other_scripts(pdf_page, other_scripts)
 
 
-def _overlay_other_scripts(pdf_page, items, sx: float, sy: float) -> None:
+def _overlay_other_scripts(pdf_page, items) -> None:
     """Words in scripts the bundled font lacks (Chinese, Japanese, Korean, Hindi
-    ...). PyMuPDF's ``TextWriter`` finds a font that has them, but can't stretch
-    words one by one, so these are only sized to fit inside their box."""
+    ...), as ``(word, place, turned)``. PyMuPDF's ``TextWriter`` finds a font that
+    has them, but can't stretch words one by one, so these are only sized to fit
+    inside their box."""
     font = _overlay_font()
     # TextWriter lays text out on an unrotated page; turn the finished layer.
-    rotation, derot = pdf_page.rotation, pdf_page.derotation_matrix
+    rotation, derot, shown = pdf_page.rotation, pdf_page.derotation_matrix, pdf_page.rect
     pdf_page.set_rotation(0)
     try:
-        writer = pymupdf.TextWriter(pdf_page.rect)
-        for word, box in items:
-            width, height = (box.x1 - box.x0) * sx, (box.y1 - box.y0) * sy
-            size = max(1.0, min(width / max(0.1, font.text_length(word, 1)), height))
-            baseline = (box.y0 + box.y1) / 2 * sy + 0.35 * size
-            writer.append(
-                pymupdf.Point(box.x0 * sx, baseline), word + " ", font=font, fontsize=size
+        for way in sorted({turned for _, _, turned in items}):
+            writer = pymupdf.TextWriter(pdf_page.rect)
+            for word, place, _ in (item for item in items if item[2] == way):
+                size = max(
+                    1.0, min(place.width / max(0.1, font.text_length(word, 1)), place.height)
+                )
+                baseline = (place.y0 + place.y1) / 2 + 0.35 * size
+                writer.append(
+                    pymupdf.Point(place.x0, baseline), word + " ", font=font, fontsize=size
+                )
+            turn = _turned_back(way, shown) * derot
+            writer.write_text(
+                pdf_page, render_mode=3,
+                matrix=writer.ctm * turn * writer.ictm if rotation or way else None,
             )
-        writer.write_text(
-            pdf_page, render_mode=3,
-            matrix=writer.ctm * derot * writer.ictm if rotation else None,
-        )
     finally:
         pdf_page.set_rotation(rotation)
 

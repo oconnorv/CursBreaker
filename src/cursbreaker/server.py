@@ -203,22 +203,17 @@ def clear_api_key(provider: str | None = None):
 
 @app.get("/api/tesseract")
 def tesseract_status():
-    """Detailed Tesseract status: which piece (if any) is missing and where we
-    looked, so the UI can offer a fix specific to the actual failure."""
+    """Whether print can be read on this computer, in which languages, and where
+    to put more of them."""
     from . import tesseract_client
 
-    st = tesseract_client.status(load_settings(), force=True)
+    st = tesseract_client.status()
     return {
-        "available": st.installed,  # kept for back-compat with older clients
-        "languages": st.languages,
-        "wrapper_present": st.wrapper_present,
-        "binary_found": st.binary_found,
-        "cmd_path": st.cmd_path,
-        "source": st.source,
+        "available": st.installed,
         "version": st.version,
+        "languages": st.languages,
+        "languages_dir": st.languages_dir,
         "error": st.error,
-        "install_hint": st.install_hint,
-        "managed_dir": st.managed_dir,
     }
 
 

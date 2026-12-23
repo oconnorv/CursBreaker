@@ -128,6 +128,20 @@ def test_build_alto_records_language_and_ocr_system():
     assert "fr" in root.xpath("//a:processingStepSettings/text()", namespaces=NS)[0]
 
 
+def test_build_alto_has_a_block_for_every_column():
+    lines = [
+        TranscribedLine(text=text, box=PixelBox(x0=x, y0=y, x1=x + 200, y1=y + 30), new_block=starts)
+        for text, x, y, starts in (
+            ("left one", 10, 10, False), ("left two", 12, 50, False), ("right one", 400, 12, True))
+    ]
+    root = etree.fromstring(build_alto([_page(lines)]))
+    blocks = root.xpath("//a:TextBlock", namespaces=NS)
+    assert [[l.get("ID") for l in b] for b in blocks] == [["line_1_1", "line_1_2"], ["line_1_3"]]
+    assert [tuple(int(b.get(k)) for k in ("HPOS", "VPOS", "WIDTH", "HEIGHT")) for b in blocks] == [
+        (10, 10, 202, 70), (400, 12, 200, 30),
+    ]
+
+
 def test_checked_lines_carry_the_correction_status():
     box = PixelBox(x0=0, y0=0, x1=80, y1=20)
     lines = [TranscribedLine(text="raw", box=box), TranscribedLine(text="checked", box=box, checked=True)]

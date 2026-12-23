@@ -16,6 +16,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from collections.abc import Callable
 
 import lxml.html
 from lxml import etree
@@ -68,8 +69,14 @@ def runs_right_to_left(text: str) -> bool:
     return sum(k in ("R", "AL") for k in kinds) * 2 > len(kinds)
 
 
-def split_line_into_words(text: str, box: PixelBox) -> list[tuple[str, PixelBox]]:
-    """Split a line box into per-word boxes proportional to word length."""
+def split_line_into_words(
+    text: str, box: PixelBox, turned: int = 0
+) -> list[tuple[str, PixelBox]]:
+    """Split a line box into per-word boxes proportional to word length. ``turned``
+    is how far the page has to be turned clockwise to read the line."""
+    if turned:
+        upright = split_line_into_words(text, box.turned(turned))
+        return [(word, b.turned(-turned)) for word, b in upright]
     words = text.split()
     if not words:
         return []
@@ -164,7 +171,7 @@ def word_boxes_for_line(line: TranscribedLine) -> list[tuple[str, PixelBox, int]
     else:
         words = [
             (text, wbox, line.confidence)
-            for text, wbox in split_line_into_words(line.text, line.box)
+            for text, wbox in split_line_into_words(line.text, line.box, line.turned)
         ]
     if line.checked:
         return [(text, wbox, CHECKED_CONFIDENCE) for text, wbox, _ in words]
@@ -183,6 +190,18 @@ def _union(lines: list[TranscribedLine], width: int, height: int) -> PixelBox:
     x1 = max(l.box.x1 for l in lines)
     y1 = max(l.box.y1 for l in lines)
     return PixelBox(x0=x0, y0=y0, x1=x1, y1=y1)
+
+
+def split_before(
+    lines: list[TranscribedLine], starts: Callable[[TranscribedLine], bool]
+) -> list[list[TranscribedLine]]:
+    """``lines`` in pieces, a new one beginning with every line that ``starts`` one."""
+    pieces: list[list[TranscribedLine]] = []
+    for line in lines:
+        if not pieces or starts(line):
+            pieces.append([])
+        pieces[-1].append(line)
+    return pieces
 
 
 def _q(tag: str) -> str:
@@ -235,53 +254,63 @@ def _build_page(body, page: PageResult, pi: int, *, language: str) -> None:
             "title": f'image "{page.image_name}"; bbox 0 0 {page.width} {page.height}; ppageno {pi - 1}',
         },
     )
-    union = _union(page.lines, page.width, page.height)
-    carea = _sub(
-        page_div,
-        "div",
-        **{"class": "ocr_carea", "id": f"block_{pi}_1", "title": _bbox(union)},
-    )
-    par, par_number = None, 0
-    for li, line in enumerate(page.lines, start=1):
-        if par is None or line.new_paragraph:
+    par_number = line_number = 0
+    blocks = split_before(page.lines, lambda line: line.new_block)
+    for block_number, block in enumerate(blocks or [[]], start=1):
+        carea = _sub(
+            page_div,
+            "div",
+            **{
+                "class": "ocr_carea",
+                "id": f"block_{pi}_{block_number}",
+                "title": _bbox(_union(block, page.width, page.height)),
+            },
+        )
+        for paragraph in split_before(block, lambda line: line.new_paragraph):
             par_number += 1
-            rest = page.lines[li:]
-            end = next((k for k, l in enumerate(rest) if l.new_paragraph), len(rest))
             par = _sub(
                 carea,
                 "p",
                 **{
                     "class": "ocr_par",
                     "id": f"par_{pi}_{par_number}",
-                    "title": f"{_bbox(_union([line, *rest[:end]], page.width, page.height))}; lang {language}",
+                    "title": f"{_bbox(_union(paragraph, page.width, page.height))}; lang {language}",
                 },
             )
-        # Approximate baseline ~20 % above the line's bottom edge (typical
-        # descender depth). hOCR baseline offset is measured upward from the
-        # bbox bottom and written as a negative number.
-        descender = max(1, line.box.height() // 5)
-        line_span = _sub(
-            par,
+            for line in paragraph:
+                line_number += 1
+                _build_line(par, line, f"{pi}_{line_number}", language=language)
+
+
+def _build_line(par, line: TranscribedLine, number: str, *, language: str) -> None:
+    # Approximate baseline ~20 % above the line's bottom edge (typical
+    # descender depth). hOCR baseline offset is measured upward from the
+    # bbox bottom and written as a negative number. Lines that run up or down the
+    # page have their direction there instead, as Tesseract writes it.
+    descender = max(1, line.box.height() // 5)
+    direction = f"textangle {line.turned}" if line.turned else f"baseline 0 -{descender}"
+    line_span = _sub(
+        par,
+        "span",
+        **{
+            "class": "ocr_line",
+            "id": f"line_{number}",
+            "title": f"{_bbox(line.box)}; {direction}; lang {language}"
+            + ("; x_not_in_text 1" if line.is_extra and not line.checked else ""),
+        },
+    )
+    word_iter = word_boxes_for_line(line)
+    for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
+        w = _sub(
+            line_span,
             "span",
             **{
-                "class": "ocr_line",
-                "id": f"line_{pi}_{li}",
-                "title": f"{_bbox(line.box)}; baseline 0 -{descender}; lang {language}"
-                + ("; x_not_in_text 1" if line.is_extra and not line.checked else ""),
+                "class": "ocrx_word",
+                "id": f"word_{number}_{wi}",
+                "title": f"{_bbox(wbox)}; x_wconf {wconf}",
             },
         )
-        word_iter = word_boxes_for_line(line)
-        for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
-            w = _sub(
-                line_span,
-                "span",
-                **{
-                    "class": "ocrx_word",
-                    "id": f"word_{pi}_{li}_{wi}",
-                    "title": f"{_bbox(wbox)}; x_wconf {wconf}",
-                },
-            )
-            w.text = word_text
+        w.text = word_text
 
 
 # ---- reading hOCR back --------------------------------------------------------
@@ -331,7 +360,7 @@ def _read_page(page_el) -> PageResult:
         raise ValueError("it doesn't say how large its pages are")
     width, height = round(corners[2]), round(corners[3])
     lines: list[TranscribedLine] = []
-    paragraph = None
+    paragraph = block = None
     for el in _with_class(page_el, *_LINE_CLASSES):
         if _with_class(el, *_LINE_CLASSES):
             continue  # a block that holds lines
@@ -345,19 +374,24 @@ def _read_page(page_el) -> PageResult:
             line.box = box_on_page(corners, width, height)
         else:
             line.position_estimated = True
+        line.turned = round(sum(_property(el, "textangle")[:1]) / 90) * 90 % 360
         if words and all(len(_property(w, "bbox")) == 4 for w in words):
             line.words = [
                 OcrWord(text=part, box=part_box, confidence=round(sure))
                 for w in words
                 for sure in _property(w, "x_wconf")[:1] or [line.confidence]
                 for part, part_box in split_line_into_words(
-                    _text(w), box_on_page(_property(w, "bbox"), width, height)
+                    _text(w), box_on_page(_property(w, "bbox"), width, height), line.turned
                 )
             ]
         line.is_extra = bool(_property(el, "x_not_in_text"))
-        inside = el.xpath('ancestor::*[contains(@class, "ocr_par")][1]')
-        line.new_paragraph = bool(lines) and bool(inside) and inside[0] is not paragraph
-        paragraph = inside[0] if inside else paragraph
+        before = paragraph, block
+        paragraph = _around(el, "ocr_par", paragraph)
+        block = _around(el, "ocr_carea", block)
+        line.new_paragraph = bool(lines) and paragraph is not before[0]
+        line.new_block = bool(lines) and (
+            block is not before[1] or line.turned != lines[-1].turned
+        )
         lines.append(line)
     return PageResult(image_name="", width=width, height=height, lines=lines, plain_text="")
 
@@ -368,6 +402,11 @@ def _with_class(el, *names: str) -> list:
         f'contains(concat(" ", normalize-space(@class), " "), " {name} ")' for name in names
     )
     return el.xpath(f".//*[{has}]")
+
+
+def _around(el, name: str, otherwise):
+    """The nearest element of this class that ``el`` is in, if there is one."""
+    return next(iter(el.xpath(f'ancestor::*[contains(@class, "{name}")][1]')), otherwise)
 
 
 def _text(el) -> str:

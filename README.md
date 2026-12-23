@@ -57,9 +57,8 @@ it says so as a hint only:
 
 Steps 2 and 3 run on your own computer, in about half a second per page. They
 make no AI call, cost nothing and never change the wording. Where there is no
-writing to go by (a page that is blank, badly damaged or scanned on its side), the
-model's boxes are used as they are and each line is shared out between its words
-by their length.
+writing to go by (a page that is blank or badly damaged), the model's boxes are used
+as they are and each line is shared out between its words by their length.
 
 On 24 pages of 18th- and early 19th-century handwriting whose words had been marked
 by hand, about 98 in 100 words end up in the right place, even when the model's own
@@ -88,46 +87,23 @@ Use `cursbreaker --no-browser --port 9000` to change the defaults.
 > Prefer not to install Python? See **Downloads / packaging** below for
 > standalone builds.
 
-### Tesseract (for printed text)
+### Printed text
 
-CursBreaker uses [Tesseract OCR](https://github.com/tesseract-ocr/tesseract)
-locally for typeset text: it powers **Printed only** mode and the optional
-*word-position refinement* in Handwriting mode. Tesseract is excellent on clean
-printed text, runs without an API call, and finds its own word positions and
-confidences. Handwriting mode itself never needs it.
+**Printed only** reads typeset pages on your own computer, with
+[Tesseract](https://github.com/tesseract-ocr/tesseract): no AI service, no key, no
+cost. Tesseract is part of CursBreaker, so there is nothing else to install.
 
-**The standalone downloads bundle Tesseract** (engine + a default language set),
-so end users need no separate, admin-requiring install — Printed-only works out
-of the box.
-
-Running **from source** (`pip install .`)? The `pytesseract` wrapper ships as a
-dependency, but the engine itself isn't bundled — install it only if you want
-Printed-only mode:
-
-```bash
-# Linux (Debian/Ubuntu)
-sudo apt install tesseract-ocr
-
-# macOS
-brew install tesseract
-
-# Windows: use the UB-Mannheim installer
-#   https://github.com/UB-Mannheim/tesseract/wiki
-```
-
-The Settings panel speaks up only when the engine is *missing*, and the Advanced
-"Tesseract language" box lists the packs it can see (install e.g.
-`tesseract-ocr-fra` to add French). If the engine is installed but not on your
-`PATH` (common on Windows, where the UB-Mannheim installer doesn't always add
-it), point CursBreaker at it with the `TESSERACT_CMD` environment variable:
-
-```bash
-# Windows (PowerShell)
-$env:TESSERACT_CMD = "C:\Program Files\Tesseract-OCR\tesseract.exe"
-```
-
-CursBreaker also auto-checks the well-known install locations on each OS, so in
-most cases no override is needed.
+- **Newspapers and other pages in columns** are read column by column. CursBreaker
+  finds the columns itself; letters, lists and tables are read straight across.
+- **Other languages.** English comes with CursBreaker. The standalone downloads also
+  have 19 others: European languages, Latin, Hebrew, and German in Fraktur type
+  (`deu_latf`). To add one, download its file from
+  [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) (`fra.traineddata`
+  for French) into the folder named under **Settings → Advanced**. Enter the code there
+  as the "Tesseract language" to use it; `eng+fra` reads both at once.
+- **Older computers.** On a Mac this needs macOS 15 or later, and it isn't available
+  for Python on Windows with an ARM processor. Everything else in CursBreaker works
+  there. ([How to get it on an older Mac](docs/bundling-tesseract.md#older-macs).)
 
 ## Get an API key
 
@@ -220,7 +196,8 @@ scan for every line with its text below it.
   a line differs, it is shown too, and **Use this** puts it in.
 - **Click a word on the scan** to go to it in the text.
 - **Fix a line's place** with **Redraw box**, or use **Add line below** and
-  **Remove line** when one is missing or shouldn't be there.
+  **Remove line** when one is missing or shouldn't be there. For a note that runs up
+  the margin, draw a tall box around it and press **Turn writing** until it is upright.
 - Everything can be done with the keyboard alone.
 
 There is no save button: corrections are kept as you type, and every download from
@@ -234,12 +211,32 @@ also drop the two onto the page. It needs no AI service, so it is free, and it
 works for files from earlier versions of CursBreaker, whose words are then placed
 properly as well, and for hOCR files from other programs.
 
+### Letters written on both ways
+
+To save paper and postage, many people filled a page, gave it a quarter turn and wrote
+on, straight across the lines already there, or went on in the margin. Shown such a
+page, an AI service mostly leaves those lines out, and doesn't say so.
+
+CursBreaker notices such writing on the scan and has the page read twice: once as it is
+and once turned. (A page scanned lying on its side is read properly this way, too.)
+There is nothing to set, but a few things to know:
+
+- **In the text file**, what was written across follows the page it was written on,
+  after a blank line. On the correction screen every line is shown upright.
+- **It costs about twice as much** as an ordinary page, and the estimate before a run
+  doesn't include that.
+- **Use your service's flagship model for these letters.** In a test, one read 55 of the
+  58 words written across correctly. A small, cheap model read 42, and made up words
+  where it couldn't.
+- **Look them over** with **Check & correct**. A short or faint note in the margin can
+  go unnoticed.
+
 ### Content type (you choose per batch)
 
 | Content type | What it does | When to use |
 |---|---|---|
 | **Handwriting** (default) | The AI service transcribes the whole page — printed text included — and its transcription is always the authoritative text. Optionally, **Tesseract refines word *positions***: it gives printed words tighter boxes where its reading agrees with the model's, without ever changing the wording. It makes no difference to handwriting. | Any page with handwriting, including mixed printed + handwritten (typeset letterhead + handwritten body, printed headers + handwritten entries). |
-| **Printed only** | Tesseract OCRs the whole page locally. **No API call** (no cost). | Fully typeset documents. |
+| **Printed only** | Tesseract reads the whole page on your own computer, column by column where it is set in columns. **No API call** (no cost). | Fully typeset documents: newspapers, books, typed letters. |
 
 ### Two modes for handwriting (Two-pass / One-pass)
 
@@ -291,22 +288,24 @@ The files also say which lines a person has checked:
 |---|---|---|
 | Checked line | `x_wconf 100` on each of its words (no other word gets 100) | `CS="true"` on the `TextLine` |
 | Line that only the second reading found; the `.txt` leaves it out until it is checked | `x_not_in_text 1` on the `ocr_line` | – |
+| Line that runs up the page (90), upside down (180) or down the page (270) | `textangle 90` on the `ocr_line` | `ROTATION="90"` on the `TextBlock` |
 
 ## Notes & limitations
 
 - **Word positions are good, not perfect.** Expect about 2 words in 100 to be in the
-  wrong place. **Redraw box** on the correction screen puts a whole line right.
+  wrong place, and about 10 in letters written on both ways. **Redraw box** on the
+  correction screen puts a whole line right.
 - **Model names change.** If a default model is unavailable to your key, pick a
   current one from the dropdown. (On OpenAI, a rejected model id comes back
   with the list of models your key can actually see. On Gemini, a retired
   model falls back to another catalogued one so a long batch survives — and
   the cost is then reported at the price of the model that actually ran.)
-- **Known failure modes** (from the underlying model): marginalia and text
-  squeezed between lines transcribe poorly; very dense or multi-column pages may
-  drop or merge lines.
+- **Known failure modes** (from the underlying model): text squeezed between lines
+  transcribes poorly; very dense or multi-column pages may drop or merge lines.
 - **Very full pages** (a whole newspaper page, say) may not fit in one answer of the
   AI service. The activity log then says that the end may be missing, and the
-  correction screen marks where it stopped. Cropping the page into parts helps.
+  correction screen marks where it stopped. Cropping the page into parts helps, and
+  for print, **Printed only** has no such limit.
 - **Files with the same name** in one batch are numbered: `letter.pdf`,
   `letter_2.pdf`, `letter_3.pdf`.
 - **Correcting PDFs that already had text.** If another program made a PDF
@@ -324,12 +323,9 @@ The files also say which lines a person has checked:
 ## Downloads / packaging
 
 A GitHub Actions workflow (`.github/workflows/build.yml`) builds standalone
-executables for Windows, macOS and Linux with PyInstaller on tagged releases. It
-bundles the static UI assets and the **Tesseract engine** (plus a default
-language set) so end users need zero separate, admin-requiring install —
-Printed-only mode works out of the box. The runtime resolver looks for the
-bundled engine first and falls back to a system install; see
-[`docs/bundling-tesseract.md`](docs/bundling-tesseract.md) for the approach.
+executables for Windows, macOS and Linux with PyInstaller on tagged releases. They
+need nothing else, not even Python: Tesseract is in them too, with the data for 20
+languages. [`docs/bundling-tesseract.md`](docs/bundling-tesseract.md) has the details.
 
 ## Credits & license
 

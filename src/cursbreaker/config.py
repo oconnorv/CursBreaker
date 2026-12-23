@@ -62,18 +62,14 @@ class Settings(BaseModel):
     # replacement is handwriting with ``refine_word_boxes`` on; see
     # ``normalize_content``.)
     content_type: str = "handwriting"  # handwriting | text
-    # When True (and Tesseract is available), refine per-word *positions* on the
-    # Gemini transcription using Tesseract's real word boxes -- adopted only
-    # where Tesseract's text agrees with Gemini's. Tesseract text is never
-    # emitted, so this improves word location without ever changing what was
-    # transcribed. Off by default (adds local OCR work; needs Tesseract), and only
-    # worth it for print: it can't read enough handwriting to matter there.
+    # When True, refine per-word *positions* on the Gemini transcription using
+    # Tesseract's real word boxes -- adopted only where Tesseract's text agrees
+    # with Gemini's. Tesseract text is never emitted, so this improves word
+    # location without ever changing what was transcribed. Off by default (adds
+    # local OCR work), and only worth it for print: it can't read enough
+    # handwriting to matter there.
     refine_word_boxes: bool = False
-    tesseract_language: str = "eng"  # any 3-letter code installed locally
-    # Optional explicit path to the tesseract binary. "" = auto-detect (bundled
-    # binary, well-known locations, then PATH). Overridable by the TESSERACT_CMD
-    # environment variable, the same way the API key can come from the env.
-    tesseract_cmd: str = ""
+    tesseract_language: str = "eng"  # one or more of tesseract_client's, as in "eng+fra"
     mode: str = "two_pass"  # two_pass | one_pass (handwriting flow)
     pdf_dpi: int = 300
     max_dimension: int = 0  # 0 = keep original size; else resize longest side
@@ -105,12 +101,6 @@ class Settings(BaseModel):
         data["api_key_set"] = active["set"]
         data["api_key_hint"] = active["hint"]
         data["api_key_source"] = active["source"]
-        if os.environ.get("TESSERACT_CMD"):
-            data["tesseract_cmd_source"] = "env"
-        elif self.tesseract_cmd:
-            data["tesseract_cmd_source"] = "config"
-        else:
-            data["tesseract_cmd_source"] = None
         return data
 
     def _key_state(self, info) -> dict:
@@ -143,10 +133,6 @@ class Settings(BaseModel):
             if value:
                 return value
         return getattr(self, info.key_field, "") or ""
-
-    def resolved_tesseract_cmd(self) -> str:
-        """Path to the tesseract binary: env override first, then the setting."""
-        return os.environ.get("TESSERACT_CMD") or self.tesseract_cmd
 
     def normalize_content(self) -> "Settings":
         """Migrate the retired 'mixed' content type in place.

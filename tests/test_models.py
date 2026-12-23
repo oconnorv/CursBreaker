@@ -127,6 +127,23 @@ def test_text_is_rebuilt_from_the_lines():
     assert page.progress() == {"lines": 5, "checked": 1, "doubts": 1}
 
 
+def test_a_paragraph_or_column_outlives_its_first_line():
+    """People empty lines and delete them. What began there begins one line later."""
+    def line(text, **facts):
+        return TranscribedLine(text=text, box=BOX, **facts)
+
+    page = _page(
+        line("first"), line("", new_paragraph=True), line("second"),
+        line("", new_block=True, new_paragraph=True), line(" "), line("third"), line("fourth"),
+    )
+    assert page.text_from_lines() == "first\n\nsecond\n\nthird\nfourth"
+    kept = page.lines_without(lambda line: not line.text.strip())
+    assert [(l.text, l.new_paragraph, l.new_block) for l in kept] == [
+        ("first", False, False), ("second", True, False), ("third", True, True), ("fourth", False, False),
+    ]
+    assert not page.lines[2].new_paragraph  # the page itself is as it was
+
+
 def test_a_page_can_be_measured_in_pixels_of_another_size():
     words = [OcrWord(text="x", box=PixelBox(x0=10, y0=20, x1=60, y1=40), confidence=95)]
     page = _page(TranscribedLine(text="x", box=BOX, words=words))

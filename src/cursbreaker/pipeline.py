@@ -13,13 +13,15 @@ import logging
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Callable, Collection
 
-from .align import align_lines, align_words
+from .align import align_lines, align_words, similarity
 from .alto import build_alto
 from .config import Settings
+from .crossing import each_way, turned_writing
 from .gemini_client import TranscriptionProvider
 from .hocr import build_hocr, normalized_to_pixel, split_line_into_words, word_boxes_sane
 from .images import (
@@ -35,6 +37,7 @@ from .images import (
 from .ink import settle_on_ink
 from .models import (
     FinishedText,
+    LineBox,
     OcrWord,
     PageResult,
     PixelBox,
@@ -42,6 +45,7 @@ from .models import (
     TranscribedLine,
 )
 from .pricing import PRICES_AS_OF, cost_for, effective_rates, pricing_for
+from .prompts import NOTE_CROSSED, NOTHING_THERE, UPSIDE_DOWN
 from .providers import provider_info
 from .searchable_pdf import (
     write_searchable_pdf_from_images,
@@ -201,10 +205,68 @@ def _process_page_handwriting(
 ) -> PageResult:
     """Transcription by the AI service (one-pass, or two-pass with line alignment).
     Its text is always authoritative; when ``refine_word_boxes`` is set and
-    Tesseract is available, real per-word boxes are layered on afterwards."""
+    Tesseract is available, real per-word boxes are layered on afterwards.
+
+    These services leave out most of what is written at right angles to the rest
+    of a page. Where there is such writing (see ``crossing``), they are shown the
+    page a second time, turned, and each time asked for the upright lines only."""
     report = report or _noop
-    pg = f"Page {page_no}/{page_total}"
+
+    def tell(message: str) -> None:
+        report(f"Page {page_no}/{page_total} · {message}", stage="page")
+
+    look = partial(
+        _read_upright_lines, loaded, provider, settings, tell=tell, should_cancel=should_cancel
+    )
+    page = PageResult(
+        image_name=f"{loaded.output_stem}.png",
+        width=loaded.sent_width,
+        height=loaded.sent_height,
+        lines=[],
+        plain_text="",
+    )
+    across = turned_writing(loaded.image)
+    if across:
+        tell("some writing runs up or down this page, so it is read twice, once turned")
+        looks = []
+        for way in (0, across):
+            reading = look(turned=way, note=NOTE_CROSSED)
+            if reading is None:  # upside down
+                reading = look(turned=(way + 180) % 360, note=NOTE_CROSSED)
+            looks.append(reading[0] if reading else [])
+        if not looks[0] and turned_writing(loaded.image.rotate(90, expand=True)):
+            looks[0], _ = look()  # nothing upright, it said, but the ink says otherwise
+        page.lines = _both_looks(*looks)
+        page.plain_text = page.text_from_lines()
+    if not page.lines:
+        page.lines, page.plain_text = look()
+    tell("matching words to the page…")
+    _place_on_ink(loaded, page.lines, settings)
+    # Optional, purely additive: refine word *positions* with Tesseract. The
+    # transcription above is already final; this only attaches Tesseract's
+    # per-word boxes where it agrees, and can never change the text.
+    if settings.refine_word_boxes and tesseract_client.is_available():
+        tell("refining word positions (Tesseract)…")
+        _refine_word_boxes(loaded.image, page.lines, settings)
+    return page
+
+
+def _read_upright_lines(
+    loaded,
+    provider: TranscriptionProvider,
+    settings: Settings,
+    *,
+    turned: int = 0,
+    note: str = "",
+    tell: Callable[[str], None],
+    should_cancel: CancelCheck | None = None,
+) -> tuple[list[TranscribedLine], str] | None:
+    """What the AI service reads on a page that is first turned clockwise by
+    ``turned`` degrees: its lines, placed on the page as it was, and its text.
+    ``None`` if it answers, as ``note`` asks it to, that they are upside down."""
     service = provider_info(settings.provider).short_label
+    if turned:
+        loaded = replace(loaded, image=loaded.image.rotate(-turned, expand=True))
     png = loaded.to_png_bytes()
 
     # Checked between the (billed) calls, so the user isn't charged for a request
@@ -215,79 +277,100 @@ def _process_page_handwriting(
 
     text, cut_off, detected = "", False, None
     if settings.mode == "one_pass":
-        report(f"{pg} · transcribing + locating ({service})…", stage="page")
-        detected = provider.transcribe_with_boxes(png)
+        tell(f"transcribing + locating ({service})…")
+        detected = provider.transcribe_with_boxes(png, note=note)
         stop_if_cancelled()
     # Two passes, also when a crowded page didn't fit in the answer of one: its
     # text by itself takes far less room.
     if detected is None or provider.stopped_early:
-        report(f"{pg} · transcribing ({service})…", stage="page")
-        text = provider.transcribe_text(png)
+        tell(f"transcribing ({service})…")
+        text = provider.transcribe_text(png, note=note)
         cut_off = provider.stopped_early
         if cut_off:
-            report(
-                f"{pg} · {service} stopped early, so the end of this page may be missing",
-                stage="page",
-            )
+            tell(f"{service} stopped early, so the end of this page may be missing")
         stop_if_cancelled()
+    if note:
+        answer = text or "\n".join(line.text for line in detected or ())
+        if _is_remark(answer.strip().partition("\n")[0], UPSIDE_DOWN):
+            return None
+        if _is_remark(answer, NOTHING_THERE) or not answer.strip():
+            return [], ""
     if detected is None:
-        report(f"{pg} · locating lines ({service})…", stage="page")
-        detected = provider.detect_lines(png)
+        tell(f"locating lines ({service})…")
+        detected = provider.detect_lines(png, note=note)
         stop_if_cancelled()
     if not text.strip():  # one pass, or nothing came of the first of two
         text = "\n".join(line.text for line in detected)
-    placed = align_lines(text.splitlines(), detected)
     w, h = loaded.sent_width, loaded.sent_height
+    if note:
+        # A line that runs up the image was to be left out. If its text is here all
+        # the same, it gets no place, and ``_both_looks`` knows what to make of it.
+        detected = [line for line in detected if not _runs_up_the_image(line, w, h)]
     lines = [
         TranscribedLine(
             text=p.text,
-            box=normalized_to_pixel(p.box_2d, w, h),
+            box=normalized_to_pixel(p.box_2d, w, h).turned(-turned, w, h),
+            turned=turned,
             position_estimated=p.is_interpolated,
             second_reading=p.second_reading,
             new_paragraph=p.new_paragraph,
             is_extra=p.is_extra,
         )
-        for p in placed
+        for p in align_lines(text.splitlines(), detected)
     ]
     if cut_off:
         for line in [line for line in lines if not line.is_extra][-1:]:
             line.is_cut_off = True
-    report(f"{pg} · matching words to the page…", stage="page")
-    _place_on_ink(loaded, lines, settings)
-    # Optional, purely additive: refine word *positions* with Tesseract. The
-    # transcription above is already final; this only attaches Tesseract's
-    # per-word boxes where it agrees, and can never change the text.
-    if settings.refine_word_boxes and tesseract_client.is_available(settings):
-        report(f"{pg} · refining word positions (Tesseract)…", stage="page")
-        _refine_word_boxes(loaded.image, lines, settings)
-    return PageResult(
-        image_name=f"{loaded.output_stem}.png",
-        width=w,
-        height=h,
-        lines=lines,
-        plain_text=text,
-    )
+    return lines, text
+
+
+def _is_remark(answer: str, remark: str) -> bool:
+    return answer.strip(" .\n\"'*[]()").upper() == remark
+
+
+def _runs_up_the_image(line: LineBox, width: int, height: int) -> bool:
+    y0, x0, y1, x1 = line.box_2d if len(line.box_2d) == 4 else (0, 0, 0, 0)
+    return len(line.text.strip()) > 2 and abs(y1 - y0) * height > 1.5 * abs(x1 - x0) * width
+
+
+def _both_looks(
+    upright: list[TranscribedLine], across: list[TranscribedLine]
+) -> list[TranscribedLine]:
+    """The lines from both looks at a crossed page. Each was to leave out what runs
+    up or down the image. Where one didn't, it has no place for that line, and the
+    other's reading is the better one."""
+    def repeated(line: TranscribedLine, others: list[TranscribedLine]) -> bool:
+        return line.position_estimated and any(
+            similarity(line.text, other.text) > 0.5 for other in others
+        )
+
+    across = [line for line in across if not repeated(line, upright)]
+    upright = [line for line in upright if not repeated(line, across)]
+    for line in across[:1]:
+        line.new_paragraph = line.new_block = True
+    return upright + across
 
 
 def _place_on_ink(loaded, lines: list[TranscribedLine], settings: Settings) -> None:
     """Settle lines whose boxes are someone's estimate onto the writing itself,
     word by word. In place, local, and changes positions only."""
-    guessed = {i for i, line in enumerate(lines) if line.position_estimated}
-    try:
-        found = settle_on_ink(loaded.image, lines, estimated=guessed)
-    except Exception:
-        # Placement is a bonus on top of a paid-for transcription; a surprise in
-        # one page image must never lose the text.
-        log.exception("Could not match words to the page image for %s", loaded.output_stem)
-        found = set()
-    for i, line in enumerate(lines):
-        line.position_estimated = i in guessed and i not in found
-        line.confidence = (
-            settings.interpolated_confidence if line.position_estimated
-            else settings.word_confidence
-        )
-        for word in line.words or ():
-            word.confidence = line.confidence
+    for image, alike in each_way(loaded.image, lines):
+        guessed = {i for i, line in enumerate(alike) if line.position_estimated}
+        try:
+            found = settle_on_ink(image, alike, estimated=guessed)
+        except Exception:
+            # Placement is a bonus on top of a paid-for transcription; a surprise in
+            # one page image must never lose the text.
+            log.exception("Could not match words to the page image for %s", loaded.output_stem)
+            found = set()
+        for i, line in enumerate(alike):
+            line.position_estimated = i in guessed and i not in found
+            line.confidence = (
+                settings.interpolated_confidence if line.position_estimated
+                else settings.word_confidence
+            )
+            for word in line.words or ():
+                word.confidence = line.confidence
 
 
 def _process_page_text_only(
@@ -298,22 +381,19 @@ def _process_page_text_only(
     page_no: int = 0,
     page_total: int = 0,
 ) -> PageResult:
-    """Tesseract-only flow: no Gemini call, real per-word boxes throughout."""
+    """Print, read by Tesseract on this computer: no AI service is asked."""
     report = report or _noop
     report(f"Page {page_no}/{page_total} · reading text (Tesseract)…", stage="page")
-    tesseract_client.require_available(settings)
-    w, h = loaded.sent_width, loaded.sent_height
-    lines = tesseract_client.transcribe_page(
-        loaded.image, lang=settings.tesseract_language
-    )
-    plain_text = "\n".join(l.text for l in lines)
-    return PageResult(
+    tesseract_client.require_available()
+    page = PageResult(
         image_name=f"{loaded.output_stem}.png",
-        width=w,
-        height=h,
-        lines=lines,
-        plain_text=plain_text,
+        width=loaded.sent_width,
+        height=loaded.sent_height,
+        lines=tesseract_client.transcribe_page(loaded.image, lang=settings.tesseract_language),
+        plain_text="",
     )
+    page.plain_text = page.text_from_lines()
+    return page
 
 
 def _refine_word_boxes(
@@ -322,25 +402,26 @@ def _refine_word_boxes(
     """In place: use Tesseract's word boxes wherever its reading agrees with the
     transcription. Line text is never touched. Words it can't read keep the boxes
     measured from the ink, and any per-line failure leaves that line as it was."""
-    for line in lines:
-        try:
-            ocr_words = _tesseract_words_for_line(page_image, line.box, settings)
-        except Exception:
-            # Tesseract choking on one region must not lose that line's text.
-            continue
-        if not ocr_words:
-            continue
-        words = align_words(
-            line.text,
-            ocr_words,
-            line.box,
-            matched_conf=settings.word_confidence,
-            fallback_conf=settings.interpolated_confidence,
-            fallback=line.words,
-        )
-        # Tesseract on a hard hand can return nested or empty boxes.
-        if line.words is None or word_boxes_sane([word.box for word in words], line.box):
-            line.words = words
+    for image, alike in each_way(page_image, lines):
+        for line in alike:
+            try:
+                ocr_words = _tesseract_words_for_line(image, line.box, settings)
+            except Exception:
+                # Tesseract choking on one region must not lose that line's text.
+                continue
+            if not ocr_words:
+                continue
+            words = align_words(
+                line.text,
+                ocr_words,
+                line.box,
+                matched_conf=settings.word_confidence,
+                fallback_conf=settings.interpolated_confidence,
+                fallback=line.words,
+            )
+            # Tesseract on a hard hand can return nested or empty boxes.
+            if line.words is None or word_boxes_sane([word.box for word in words], line.box):
+                line.words = words
 
 
 def _tesseract_words_for_line(
@@ -401,7 +482,8 @@ def _finished_page(page: PageResult, loaded, settings: Settings) -> PageResult:
     # split them evenly into words. Such a page is placed properly now.
     only_lines = all(
         not line.words
-        or [(w.text, w.box) for w in line.words] == split_line_into_words(line.text, line.box)
+        or [(w.text, w.box) for w in line.words]
+        == split_line_into_words(line.text, line.box, line.turned)
         for line in page.lines
     )
     page = page.resized(width, height)
@@ -588,7 +670,8 @@ def write_outputs(
     names: dict[str, str] = {}
     # A line someone has emptied while correcting has nothing to say.
     page_results = [
-        p.model_copy(update={"lines": [l for l in p.lines if l.text.strip()]}) for p in page_results
+        p.model_copy(update={"lines": p.lines_without(lambda line: not line.text.strip())})
+        for p in page_results
     ]
 
     if "txt" in wanted:

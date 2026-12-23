@@ -279,6 +279,18 @@ def test_build_hocr_keeps_the_paragraphs():
     assert paragraphs[1].get("title").startswith("bbox 10 300 300 440")
 
 
+def test_build_hocr_has_a_block_for_every_column():
+    lines = [_line(1), _line(2, new_paragraph=True), _line(3), _line(4, new_block=True, new_paragraph=True)]
+    root = etree.fromstring(build_hocr([_page(lines), _page(lines[:1])]))
+    blocks = root.xpath("//x:div[@class='ocr_carea']", namespaces=NS)
+    assert [b.get("id") for b in blocks] == ["block_1_1", "block_1_2", "block_2_1"]
+    assert [b.get("title") for b in blocks[:2]] == ["bbox 10 100 300 340", "bbox 10 400 300 440"]
+    assert [[len(p) for p in b] for b in blocks] == [[1, 2], [1], [1]]
+    # Lines are numbered through the page, whatever block they are in.
+    ids = root.xpath("//x:span[@class='ocr_line']/@id", namespaces=NS)
+    assert ids == ["line_1_1", "line_1_2", "line_1_3", "line_1_4", "line_2_1"]
+
+
 def test_only_checked_lines_are_certain():
     sure = [OcrWord(text="sure", box=PixelBox(x0=10, y0=200, x1=90, y1=240), confidence=100)]
     lines = [_line(1, checked=True, confidence=60), _line(2, "sure", words=sure)]
@@ -294,19 +306,20 @@ def test_hocr_can_be_read_back():
         _line(3, "a new paragraph", new_paragraph=True),
         _line(4, "page 7", is_extra=True),
         _line(5, "page 8", is_extra=True, checked=True),
+        _line(1, "another column", new_block=True, new_paragraph=True),
     ]
     pages = [_page(lines), _page([]), _page(lines[:1])]
     system = "CursBreaker (handwriting/two_pass)"
     back = read_hocr(build_hocr(pages, ocr_system=system))
     assert back.ocr_system == system
-    assert [(p.width, p.height, len(p.lines)) for p in back.pages] == [(800, 600, 5), (800, 600, 0), (800, 600, 1)]
+    assert [(p.width, p.height, len(p.lines)) for p in back.pages] == [(800, 600, 6), (800, 600, 0), (800, 600, 1)]
     for old, new in zip(lines, back.pages[0].lines):
-        for field in ("text", "box", "checked", "position_estimated", "new_paragraph"):
+        for field in ("text", "box", "checked", "position_estimated", "new_paragraph", "new_block"):
             assert getattr(new, field) == getattr(old, field), field
         assert word_boxes_for_line(new) == word_boxes_for_line(old)
     # Lines the text file leaves out are still left out; a checked one is in.
     assert back.pages[0].plain_text == (
-        "Tom & Co. <Ltd.>\nits place is a guess\n\na new paragraph\npage 8"
+        "Tom & Co. <Ltd.>\nits place is a guess\n\na new paragraph\npage 8\n\nanother column"
     )
 
 

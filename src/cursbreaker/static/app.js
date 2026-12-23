@@ -150,43 +150,27 @@ async function loadTesseractStatus() {
   } catch (e) {
     return;
   }
+  // Tesseract is part of CursBreaker, so it isn't worth a word when it works.
   const info = $("tesseract-info");
-  if (info) {
-    if (data.available) {
-      // Tesseract ships bundled with the app, so confirming "it's installed" is
-      // just noise. Stay silent when it works; only speak up when it's missing
-      // (Printed-only and word-box refinement genuinely won't run without it).
-      info.hidden = true;
-      info.innerHTML = "";
-    } else {
-      info.hidden = false;
-      info.className = "key-info warn";
-      let detail;
-      if (data.wrapper_present === false) {
-        detail = `The <span class="mono">pytesseract</span> Python package is missing. Reinstall CursBreaker (<span class="mono">pip install .</span>) and restart.`;
-      } else {
-        const hint = data.install_hint ? escapeHtml(data.install_hint) + " " : "";
-        // No-admin path: a portable build dropped into the app-managed folder.
-        const portable = data.managed_dir
-          ? ` No admin rights? Unzip a portable Tesseract into <span class="mono">${escapeHtml(data.managed_dir)}</span> (binary + a <span class="mono">tessdata</span> subfolder).`
-          : "";
-        detail = `Tesseract OCR engine not detected. ${hint}${portable} Or set <span class="mono">TESSERACT_CMD</span> to the full path of the executable and restart.`;
-      }
-      info.innerHTML =
-        `<span class="glyph" aria-hidden="true">!</span><span>${detail} Printed-only mode and word-box refinement need it; Handwriting mode still works as usual.</span>`;
-      announce("Tesseract OCR engine not detected. Printed-only mode and word-box refinement are unavailable; handwriting mode still works.");
-    }
+  info.hidden = data.available;
+  if (!data.available) {
+    const message = `${data.error} Handwriting works without it.`;
+    info.className = "key-info warn";
+    info.innerHTML = `<span class="glyph" aria-hidden="true">!</span><span>${escapeHtml(message)}</span>`;
+    announce(message);
+    return;
   }
-  // Populate the language datalist with whatever's actually installed.
   const dl = $("tesseract-langs");
-  if (dl) {
-    dl.innerHTML = "";
-    for (const code of data.languages || []) {
-      const opt = document.createElement("option");
-      opt.value = code;
-      dl.appendChild(opt);
-    }
+  dl.innerHTML = "";
+  for (const code of data.languages) {
+    const opt = document.createElement("option");
+    opt.value = code;
+    dl.appendChild(opt);
   }
+  $("tesseract-langs-hint").innerHTML =
+    `Tesseract can read here: <span class="mono">${escapeHtml(data.languages.join(", "))}</span>. For another language, put its ` +
+    `<a href="https://github.com/tesseract-ocr/tessdata_fast" target="_blank" rel="noopener noreferrer">.traineddata file</a> into ` +
+    `<span class="mono">${escapeHtml(data.languages_dir)}</span>`;
 }
 
 async function saveSettings(partial) {
@@ -1265,7 +1249,9 @@ function renderEstimate(d) {
   points.push(
     `<span class="muted">The range tracks how much text is on each page &mdash; pages with less writing `
     + `cost less, pages with more cost more. Both ends are estimates: input is measured from the first `
-    + `page (and scaled), output is assumed. The live counter shows the real usage during the run.</span>`
+    + `page (and scaled), output is assumed. Letters written on both ways, down the page and across it, `
+    + `are read twice, which these figures don't include. The live counter shows the real usage during `
+    + `the run.</span>`
   );
   const lis = points.map((p) => `<li>${p}</li>`).join("");
   return `${headline}<ul class="estimate-points">${lis}</ul>`;

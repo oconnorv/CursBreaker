@@ -106,16 +106,39 @@ writing. *On the ink* is what it does now (`align.py`, then `ink.py`).
 
 Ruled paper, pages tilted by up to 2.5°, faded ink, writing that shows through
 from the back and scans of only 900 pixels all stay between 96 and 99%. On blank,
-black and noisy pages no line is moved. On pages scanned sideways lines keep the
-model's box, and their words are split by length.
+black and noisy pages no line is moved. A page scanned lying on its side is read
+turned, as described below; on the one tried, 209 of 211 words are on target.
 
 **Refine word positions with Tesseract.** On handwriting it replaces 3% of the
 boxes and gains nothing (98.3% on target without it, 98.1% with it). On typeset
 pages it replaces 91% of them; just as many words are on target (99%), but the
 boxes fit tighter (overlap with the true box 0.76 without it, 0.92 with it).
 
+**After a correction** a line's words are placed again. With one misreading put into
+every line of 10 of the pages (words run together, split, left out, added or misread)
+and then corrected, 96% of the words are on target; 98% are when the line was read
+right from the start.
+
+### Letters written on both ways
+
+Such pages are noticed in the image (`crossing.py`), read twice, once turned, and
+each way of writing is settled on the ink by itself.
+
+- **Noticing.** 37 of 39 scanned pages with writing at right angles to the rest: whole
+  letters written across, notes in the margin, addresses. The two missed were a single
+  word and a faint, short note. Of 171 pages without any, letters, account books, typed
+  pages and newspapers, 4 gave a false alarm, which costs one or two short requests more.
+- **Reading.** Two of the Washington pages laid over each other, so that every word is
+  known. Shown once with the ordinary prompt, Opus got 23 of the 58 words written
+  across right, by guessing its way through, and left out most of the lines. Shown the
+  page turned, it got 55, with no line missing; Haiku got 42. The 272 upright words were
+  all right either way (Opus).
+- **Placing.** On 20 pages made like that, 91% of the upright words and 90% of those
+  written across are on target, against 98% for the same pages without the second
+  layer. After corrections as above it is 89% and 91%.
+
 **Limits.** The model readings are by Claude models only, given CursBreaker's own
-two prompts outside the app. Gemini and OpenAI weren't measured. Every page is
+prompts outside the app. Gemini and OpenAI weren't measured. Every page is
 18th- or early 19th-century English in lines that run straight across. Unusual
 layouts, other scripts and forms with a lot of print may do worse. Matching and
 settling took about half a second per page on a laptop from 2022 (Core i5-1235U).

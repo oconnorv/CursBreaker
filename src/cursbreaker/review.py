@@ -9,10 +9,12 @@ AI service: the outputs are written again from the corrected pages.
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+from typing import Literal
 
 from PIL import Image
 from pydantic import BaseModel
 
+from .crossing import each_way
 from .hocr import box_on_page, word_boxes_for_line
 from .ink import refit_words
 from .models import PageResult, PixelBox, TranscribedLine
@@ -24,6 +26,7 @@ class LineEdit(BaseModel):
     id: int
     text: str
     box: tuple[int, int, int, int]  # x0, y0, x1, y1 in page-image pixels
+    turned: Literal[0, 90, 180, 270] = 0  # as on ``TranscribedLine``
     checked: bool = False
 
 
@@ -66,6 +69,7 @@ def page_view(page: PageResult) -> dict:
                 "id": line.id,
                 "text": line.text,
                 "box": _corners(line.box),
+                "turned": line.turned,
                 "words": [_corners(box) for _, box, _ in word_boxes_for_line(line)],
                 "checked": line.checked,
                 "doubt": line.doubt,
@@ -79,9 +83,10 @@ def page_view(page: PageResult) -> dict:
 def apply_edits(page: PageResult, image: Image.Image, edits: list[LineEdit]) -> PageResult:
     """The page with a person's edits in place of its lines. The words of lines
     that changed are placed on the ink of ``image`` afresh."""
-    known = {line.id: line for line in page.lines}
+    sent = {edit.id for edit in edits}
+    known = {line.id: line for line in page.lines_without(lambda line: line.id not in sent)}
     lines: list[TranscribedLine] = []
-    changed: list[int] = []
+    changed: set[int] = set()
     for edit in edits:
         text = " ".join(edit.text.splitlines()).rstrip()
         box = box_on_page(edit.box, page.width, page.height)
@@ -90,17 +95,20 @@ def apply_edits(page: PageResult, image: Image.Image, edits: list[LineEdit]) -> 
             line = TranscribedLine(id=edit.id, text=text, box=box)
         else:
             line = old.model_copy(deep=True)
-        moved = old is None or box != old.box
+        moved = old is None or (box, edit.turned) != (old.box, old.turned)
         if moved or text != old.text:
-            changed.append(len(lines))
-            line.text, line.box = text, box
+            changed.add(line.id)
+            line.text, line.box, line.turned = text, box, edit.turned
         if moved:
             line.position_estimated = False
         line.checked = edit.checked
         lines.append(line)
     if changed and image.size != (page.width, page.height):  # a smaller copy was sent
         image = image.convert("RGB").resize((page.width, page.height))
-    refit_words(image, lines, changed)
+    for turned_image, alike in each_way(image, lines):
+        refit_words(
+            turned_image, alike, [i for i, line in enumerate(alike) if line.id in changed]
+        )
     edited = page.model_copy(update={"lines": lines})
     edited.plain_text = edited.text_from_lines()
     return edited

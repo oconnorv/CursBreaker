@@ -1,6 +1,7 @@
 import errno
 from pathlib import Path
 
+import pymupdf
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 from lxml import etree
@@ -17,6 +18,8 @@ from cursbreaker.pipeline import (
     process_file,
     process_page,
 )
+from cursbreaker.review import LineEdit, apply_edits
+from test_tesseract_client import LEFT, RIGHT, _two_columns
 
 NS = {"x": XHTML_NS}
 
@@ -96,7 +99,7 @@ def test_batch_isolates_failures(png_path, tmp_path):
 
 def test_content_type_text_uses_tesseract_only(tmp_path):
     if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
+        pytest.skip("no Tesseract for this computer")
     out = tmp_path / "out"
     page = _printed_page(tmp_path)
     settings = Settings(content_type="text")  # no API key, no mock — no Gemini
@@ -118,16 +121,44 @@ def test_content_type_text_uses_tesseract_only(tmp_path):
     assert "CursBreaker (text)" in hocr  # mode label flips to "text"
 
 
+def test_a_page_in_columns_is_read_column_by_column(tmp_path):
+    """In every file: the columns one after the other, each a block of its own."""
+    if not tesseract_client.is_available():
+        pytest.skip("no Tesseract for this computer")
+    _two_columns().save(tmp_path / "paper.png")
+    out = tmp_path / "out"
+    result = process_file(tmp_path / "paper.png", None, Settings(content_type="text"), out)
+    assert result.error is None
+    assert (out / "paper.txt").read_text("utf-8").strip().split("\n") == [*LEFT, "", *RIGHT]
+    hocr = etree.fromstring((out / "paper.hocr").read_bytes())
+    alto = etree.fromstring((out / "paper.alto.xml").read_bytes())
+    words = [
+        [" ".join(b.itertext()).split() for b in hocr.xpath("//x:div[@class='ocr_carea']", namespaces=NS)],
+        [b.xpath(".//@CONTENT") for b in alto.xpath("//*[local-name()='TextBlock']")],
+    ]
+    assert words == [[" ".join(LEFT).split(), " ".join(RIGHT).split()]] * 2
+    with pymupdf.open(out / "paper.pdf") as pdf:
+        assert pdf[0].get_text().split() == " ".join(LEFT + RIGHT).split()
+    # And it is still so once a person has deleted the first line of the second one.
+    page = load_page(out, "paper.png")
+    gone = page.lines[len(LEFT)].id
+    edits = [
+        LineEdit(id=l.id, text=l.text, box=(l.box.x0, l.box.y0, l.box.x1, l.box.y1))
+        for l in page.lines if l.id != gone
+    ]
+    edited = apply_edits(page, Image.open(out / "paper.png"), edits)
+    assert edited.plain_text.split("\n") == [*LEFT, "", *RIGHT[1:]]
+    assert [l.text for l in edited.lines if l.new_block] == [RIGHT[1]]
+
+
 def test_content_type_text_errors_clearly_when_tesseract_missing(monkeypatch, tmp_path):
     # Force status -> not installed so we hit the require_available guard
     # regardless of what's actually installed in the test env.
     monkeypatch.setattr(
         tesseract_client,
         "status",
-        lambda settings=None: tesseract_client.TesseractStatus(
-            wrapper_present=True,
-            binary_found=False,
-            error="Tesseract OCR engine not found. Install it ...",
+        lambda: tesseract_client.TesseractStatus(
+            installed=False, error="Tesseract is missing. Install it ..."
         ),
     )
     out = tmp_path / "out"
@@ -145,10 +176,10 @@ class _MatchingProvider(MockProvider):
 
     _TEXT = "First printed line\nSecond printed line"
 
-    def transcribe_text(self, image_png: bytes, mime: str = "image/png") -> str:
+    def transcribe_text(self, image_png: bytes, mime: str = "image/png", note: str = "") -> str:
         return self._TEXT
 
-    def detect_lines(self, image_png: bytes, mime: str = "image/png"):
+    def detect_lines(self, image_png: bytes, mime: str = "image/png", note: str = ""):
         return [
             LineBox(text="First printed line", box_2d=[110, 40, 300, 960]),
             LineBox(text="Second printed line", box_2d=[440, 40, 640, 960]),
@@ -168,7 +199,7 @@ def _load_one(page, **overrides):
 
 def test_refine_word_boxes_adopts_real_tesseract_boxes_keeping_gemini_text(tmp_path):
     if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
+        pytest.skip("no Tesseract for this computer")
     page = _printed_page(tmp_path)
     settings = Settings(
         content_type="handwriting", mode="two_pass", refine_word_boxes=True
@@ -203,7 +234,7 @@ def test_refine_never_changes_transcription_text(tmp_path):
     # The whole point: the plain-text transcription must be byte-for-byte the
     # Gemini output regardless of what Tesseract reads.
     if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
+        pytest.skip("no Tesseract for this computer")
     page = _printed_page(tmp_path)
     loaded = _load_one(page)
     on = process_page(
@@ -221,7 +252,7 @@ def test_refine_never_changes_transcription_text(tmp_path):
 
 def test_refine_word_boxes_label_in_hocr(tmp_path):
     if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
+        pytest.skip("no Tesseract for this computer")
     out = tmp_path / "out"
     page = _printed_page(tmp_path)
     settings = Settings(
@@ -238,15 +269,15 @@ class _BillingProvider(MockProvider):
     """A mock that 'bills' a fixed amount per Gemini call so token deltas are
     non-zero, and reports a fixed input-token count for estimates."""
 
-    def transcribe_text(self, image_png, mime="image/png"):
+    def transcribe_text(self, image_png, mime="image/png", note=""):
         self.usage.add_response({"prompt_token_count": 100, "candidates_token_count": 20})
         return super().transcribe_text(image_png, mime)
 
-    def detect_lines(self, image_png, mime="image/png"):
+    def detect_lines(self, image_png, mime="image/png", note=""):
         self.usage.add_response({"prompt_token_count": 100, "candidates_token_count": 5})
         return super().detect_lines(image_png, mime)
 
-    def transcribe_with_boxes(self, image_png, mime="image/png"):
+    def transcribe_with_boxes(self, image_png, mime="image/png", note=""):
         self.usage.add_response({"prompt_token_count": 100, "candidates_token_count": 25})
         return super().transcribe_with_boxes(image_png, mime)
 
@@ -411,13 +442,13 @@ class _StoppingProvider(MockProvider):
         self.stopped_early = call in self.stops_in
         return lines[:2] if self.stopped_early else lines
 
-    def transcribe_text(self, image_png, mime="image/png"):
+    def transcribe_text(self, image_png, mime="image/png", note=""):
         return "\n".join(self._answer("text", self._LINES))
 
-    def detect_lines(self, image_png, mime="image/png"):
+    def detect_lines(self, image_png, mime="image/png", note=""):
         return self._answer("boxes", self._boxes())
 
-    def transcribe_with_boxes(self, image_png, mime="image/png"):
+    def transcribe_with_boxes(self, image_png, mime="image/png", note=""):
         return self._answer("both", self._boxes())
 
 
@@ -448,7 +479,7 @@ def test_a_transcription_that_stopped_early_is_pointed_out(png_path, tmp_path):
 
 def test_a_page_only_the_locating_pass_could_read_is_not_left_empty(png_path, tmp_path):
     class Silent(MockProvider):
-        def transcribe_text(self, image_png, mime="image/png"):
+        def transcribe_text(self, image_png, mime="image/png", note=""):
             return ""
 
     out = tmp_path / "out"
@@ -471,7 +502,7 @@ def test_a_malformed_box_costs_only_its_position(png_path, tmp_path):
 
 def test_progress_text_mode_uses_tesseract_wording(tmp_path):
     if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
+        pytest.skip("no Tesseract for this computer")
     out = tmp_path / "out"
     page = _printed_page(tmp_path)
     settings = Settings(content_type="text")

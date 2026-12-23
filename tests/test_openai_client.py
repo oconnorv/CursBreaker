@@ -139,6 +139,14 @@ def test_boxes_are_read_even_when_the_schema_is_skipped():
     assert prov.detect_lines(b"d") == [LineBox(text="hi", box_2d=[1, 2, 3, 4])]
 
 
+@pytest.mark.parametrize("ask", ["transcribe_text", "detect_lines", "transcribe_with_boxes"])
+def test_a_note_about_the_page_is_part_of_every_prompt(ask):
+    prov = _provider(_Resp(text='{"lines": []}'))
+    getattr(prov, ask)(b"d", note=" Mind the margin.")
+    content = prov.client.responses.calls[-1]["input"][0]["content"]
+    assert [" Mind the margin." in c["text"] for c in content if c["type"] == "input_text"] == [True]
+
+
 def test_a_reply_cut_off_at_the_limit_costs_neither_the_page_nor_the_count():
     prov = _provider(_Resp(
         text='{"lines": [{"text": "one", "box_2d": [1, 2, 3, 4]}, {"text": "tw',
