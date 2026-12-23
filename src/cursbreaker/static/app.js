@@ -310,6 +310,7 @@ function renderKeyHelp(info) {
     + `<li>Paste it into the box above and click <b>Save key</b>.</li>`
     + `</ol>`
     + `<p class="hint">You pay ${escapeHtml(info.label)} directly for what you use; CursBreaker adds nothing.`
+    + (info.billing_note ? ` ${escapeHtml(info.billing_note)}` : "")
     + (envVar ? ` A site can also set <span class="mono">${escapeHtml(envVar)}</span> in the environment instead, which overrides anything saved here.` : "")
     + ` <a href="${escapeHtml(info.pricing_url)}" target="_blank" rel="noopener noreferrer">Current pricing &rarr;</a></p>`;
 }

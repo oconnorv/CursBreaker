@@ -138,7 +138,7 @@ each way of writing is settled on the ink by itself.
   layer. After corrections as above it is 89% and 91%.
 
 **Limits.** The model readings are by Claude models only, given CursBreaker's own
-prompts outside the app. Gemini and OpenAI weren't measured. Every page is
+prompts outside the app. Gemini and ChatGPT weren't measured. Every page is
 18th- or early 19th-century English in lines that run straight across. Unusual
 layouts, other scripts and forms with a lot of print may do worse. Matching and
 settling took about half a second per page on a laptop from 2022 (Core i5-1235U).

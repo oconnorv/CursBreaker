@@ -4,7 +4,7 @@
 
 CursBreaker is a small, local desktop application (it runs in your browser) that
 sends document images to the AI service of your choice — **Google Gemini**,
-**Anthropic Claude** or **OpenAI** — for high-accuracy handwriting
+**Anthropic Claude** or **OpenAI ChatGPT** — for high-accuracy handwriting
 transcription, then produces, for each document:
 
 1. a plain-text transcription (`.txt`);
@@ -122,7 +122,7 @@ service**, then create a key for it:
 | --- | --- | --- |
 | Google Gemini | <https://aistudio.google.com/apikey> | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
 | Anthropic Claude | <https://console.anthropic.com/settings/keys> | `ANTHROPIC_API_KEY` |
-| OpenAI | <https://platform.openai.com/api-keys> | `OPENAI_API_KEY` |
+| OpenAI ChatGPT | <https://platform.openai.com/api-keys> | `OPENAI_API_KEY` |
 
 Sign in, create a key, copy it, then open **Settings** in CursBreaker, paste it
 into the **API key** box and click **Save key**. The in-app help under that box
@@ -141,16 +141,17 @@ launching; it overrides anything saved in the app.
 Yes — you pay the service directly for what you use, and CursBreaker adds
 nothing on top. Google offers a **free tier** you can start with (no credit
 card required, with daily limits); Anthropic and OpenAI are paid from the
-start, though new accounts often come with trial credit.
+start, though new accounts often come with trial credit. A ChatGPT subscription
+such as Plus doesn't cover this: OpenAI bills it separately.
 
 CursBreaker helps you stay in control: it shows an **estimated cost before
 every run** and the **actual token usage afterward**, and the model dropdown
 lists each model's published price.
 
-One caveat worth knowing: **OpenAI can't price the page images in advance.**
+One caveat worth knowing: **ChatGPT can't price the page images in advance.**
 Gemini and Claude both expose a free token-counting endpoint, so their
 pre-flight estimate measures the real input cost of your pages before anything
-runs. OpenAI has no equivalent, so its estimate covers the output side only and
+runs. ChatGPT has no equivalent, so its estimate covers the output side only and
 is shown as a minimum ("at least …"), with the shortfall spelled out — the
 image half, usually the larger one, is missing rather than zero. The **actual**
 cost reported after a run is complete for every provider, because the response
@@ -164,7 +165,7 @@ both prices and quotes whichever is in force that day, so estimates stay right
 across the change with nothing to remember.
 Current rates: [Gemini](https://ai.google.dev/gemini-api/docs/pricing) ·
 [Claude](https://claude.com/pricing#api) ·
-[OpenAI](https://openai.com/api/pricing/).
+[ChatGPT](https://openai.com/api/pricing/).
 
 > **Keep your key private.** Treat it like a password: anyone who has it can run
 > up usage on your account. Don't paste it into emails, chats, or screenshots.
@@ -296,7 +297,7 @@ The files also say which lines a person has checked:
   wrong place, and about 10 in letters written on both ways. **Redraw box** on the
   correction screen puts a whole line right.
 - **Model names change.** If a default model is unavailable to your key, pick a
-  current one from the dropdown. (On OpenAI, a rejected model id comes back
+  current one from the dropdown. (On ChatGPT, a rejected model id comes back
   with the list of models your key can actually see. On Gemini, a retired
   model falls back to another catalogued one so a long batch survives — and
   the cost is then reported at the price of the model that actually ran.)

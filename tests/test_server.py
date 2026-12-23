@@ -340,6 +340,9 @@ def test_providers_endpoint_describes_every_supported_service():
     assert by_id["openai"]["counts_input_tokens"] is False
     assert by_id["openai"]["notes"]
     assert by_id["gemini"]["counts_input_tokens"] is True
+    # So must the fact that paying for ChatGPT doesn't pay for this.
+    assert "subscription" in by_id["openai"]["billing_note"]
+    assert by_id["gemini"]["billing_note"] == by_id["anthropic"]["billing_note"] == ""
 
 
 def test_switching_provider_swaps_models_and_keeps_both_keys():

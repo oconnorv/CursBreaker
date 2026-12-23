@@ -73,7 +73,7 @@ check("links to live pricing", h.includes("ai.google.dev/gemini-api/docs/pricing
 // floor and say what's missing.
 const partial = renderEstimate({
   billable: true, files: 1, pages: 2, calls: 2, input: 0, input_measured: false,
-  provider_label: "OpenAI", output_low: 1000, output_high: 2000,
+  provider_label: "OpenAI ChatGPT", output_low: 1000, output_high: 2000,
   total_low: 1000, total_high: 2000, per_page_low: 500, per_page_high: 1000,
   cost_low: 0.05, cost_high: 0.1, model_label: "GPT-6 Astra",
   price_input_per_mtok: 10, price_output_per_mtok: 50,
@@ -97,6 +97,19 @@ check("fully-measured estimate is not labelled a floor", !/at least/i.test(full)
 const nb = renderEstimate({ billable: false, files: 3, reason: "Printed-only mode" });
 check("not-billable explains no token cost", /no tokens/i.test(nb) && /Printed-only/.test(nb), nb);
 check("not-billable makes no 'exact' claim", !/are exact/i.test(nb), nb);
+
+// The help on getting a key says what a subscription doesn't pay for, where there
+// is something to say.
+const keyHelp = (note) => {
+  const body = (cache["keyhelp-body"] = { innerHTML: "" });
+  sandbox.renderKeyHelp({ label: "X", short_label: "X", console_url: "", pricing_url: "", ...note });
+  return body.innerHTML;
+};
+const noted = keyHelp({ billing_note: "Plus doesn't cover <this>." });
+check("key help shows the billing note",
+  noted.includes("CursBreaker adds nothing. Plus doesn") && noted.includes("&lt;this&gt;"), noted);
+check("key help without a billing note",
+  /CursBreaker adds nothing\. <a/.test(keyHelp({ billing_note: "" })), keyHelp({ billing_note: "" }));
 
 console.log("\n" + (failures === 0 ? "ALL PASS" : failures + " FAILURE(S)"));
 process.exit(failures === 0 ? 0 : 1);

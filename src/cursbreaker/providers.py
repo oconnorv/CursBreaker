@@ -7,7 +7,7 @@ user setting rather than a build-time choice:
 
 * ``gemini``    -- Google Gemini (the original)
 * ``anthropic`` -- Anthropic Claude
-* ``openai``    -- OpenAI
+* ``openai``    -- OpenAI ChatGPT
 
 Everything provider-specific lives behind ``TranscriptionProvider`` (declared in
 ``gemini_client``): the pipeline, server and hOCR export never learn which
@@ -55,6 +55,7 @@ class ProviderInfo:
     pricing_url: str
     counts_input_tokens: bool = True
     notes: str = ""
+    billing_note: str = ""  # shown in the help on getting a key
 
 
 PROVIDERS: dict[str, ProviderInfo] = {
@@ -78,17 +79,21 @@ PROVIDERS: dict[str, ProviderInfo] = {
     ),
     "openai": ProviderInfo(
         id="openai",
-        label="OpenAI",
-        short_label="OpenAI",
+        label="OpenAI ChatGPT",
+        short_label="ChatGPT",
         key_field="openai_api_key",
         env_vars=("OPENAI_API_KEY",),
         console_url="https://platform.openai.com/api-keys",
         pricing_url="https://openai.com/api/pricing/",
         counts_input_tokens=False,
         notes=(
-            "OpenAI has no free token-counting endpoint, so the estimate "
+            "ChatGPT has no free token-counting endpoint, so the estimate "
             "before a run covers output only and reads as a minimum; the "
             "actual cost after a run is complete."
+        ),
+        billing_note=(
+            "A ChatGPT subscription such as Plus doesn't cover this: OpenAI "
+            "bills it separately."
         ),
     ),
 }

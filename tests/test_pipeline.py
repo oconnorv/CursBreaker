@@ -987,7 +987,7 @@ def test_a_page_image_is_not_mistaken_for_a_page_of_its_document(
     assert alone.txt_name == f"{pdf_path.stem}_page_0001.txt"
 
 
-@pytest.mark.parametrize("provider, name", [("anthropic", "Claude"), ("openai", "OpenAI")])
+@pytest.mark.parametrize("provider, name", [("anthropic", "Claude"), ("openai", "ChatGPT")])
 def test_progress_names_the_service_in_use(png_path, tmp_path, provider, name):
     events = _collect_progress([png_path], MockProvider(), Settings(provider=provider), tmp_path / "out")
     messages = " ".join(e.message for e in events)

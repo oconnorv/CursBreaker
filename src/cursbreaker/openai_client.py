@@ -1,4 +1,4 @@
-"""OpenAI transcription provider.
+"""OpenAI ChatGPT transcription provider.
 
 Implements the same ``TranscriptionProvider`` contract as ``GeminiProvider``
 (see ``gemini_client``), so nothing downstream knows which service ran.
@@ -136,7 +136,7 @@ class OpenAIProvider:
         model = (self.settings.transcription_model or "").strip()
         if not model:
             raise RuntimeError(
-                "No OpenAI model selected. Pick one in Settings -- the list is "
+                "No ChatGPT model selected. Pick one in Settings -- the list is "
                 "read from your own API key."
             )
         return model
@@ -162,10 +162,10 @@ class OpenAIProvider:
         """Issue one request with retries, tally what it billed, and turn an
         exhausted transient failure into advice instead of a raw 503."""
         try:
-            resp = call_with_retries(call, "OpenAI")
+            resp = call_with_retries(call, "ChatGPT")
         except Exception as exc:
             if is_transient(exc):
-                raise RuntimeError(transient_message(exc, "OpenAI")) from exc
+                raise RuntimeError(transient_message(exc, "ChatGPT")) from exc
             if is_model_unavailable(exc):
                 raise RuntimeError(self._model_gone_message(exc)) from exc
             raise
@@ -178,7 +178,7 @@ class OpenAIProvider:
         what to switch to -- model names change, and a key may simply not be
         granted the one we default to."""
         msg = (
-            f"OpenAI rejected the model '{self._model()}' "
+            f"ChatGPT rejected the model '{self._model()}' "
             f"({short_error(exc)}). It may have been renamed or retired, or "
             "your key may not have access to it. Pick another in Settings."
         )

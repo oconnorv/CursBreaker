@@ -250,6 +250,7 @@ def list_providers():
                 "env_vars": list(info.env_vars),
                 "counts_input_tokens": info.counts_input_tokens,
                 "notes": info.notes,
+                "billing_note": info.billing_note,
             }
             for info in PROVIDERS.values()
         ],
