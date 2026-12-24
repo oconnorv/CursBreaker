@@ -112,12 +112,12 @@ def test_a_copy_too_busy_to_answer_counts_as_running(monkeypatch):
 
 def test_opening_the_app_twice_shows_the_first_and_touches_nothing(running_app, monkeypatch, capsys):
     # A second launch used to delete the files the first one was working on.
-    from cursbreaker import server
+    from cursbreaker import jobs
 
     def unwanted(*args, **kwargs):
         raise AssertionError("a second launch must not get this far")
 
-    monkeypatch.setattr(server, "sweep_stale_workspaces", unwanted)
+    monkeypatch.setattr(jobs, "open_workspace", unwanted)
     monkeypatch.setattr("uvicorn.run", unwanted)
     opened = []
     monkeypatch.setattr(m.webbrowser, "open", lambda url, **kwargs: opened.append(url) or True)

@@ -1,9 +1,9 @@
 """Load and normalize input images.
 
 Supports TIFF, JPEG, PNG and GIF (raster, including multi-frame) plus PDF
-(rasterized per page with PyMuPDF). Every page is returned as an RGB PIL image
-alongside the bytes we will actually send to Gemini, so bounding boxes can be
-mapped back to the correct dimensions.
+(rasterized per page with PyMuPDF). Every page is returned as an RGB PIL image at
+its full size, on which the words are placed. What is sent to the AI service is a
+smaller copy of it (``LoadedPage.for_upload``).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Collection, Iterator
 
 import pymupdf
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
@@ -21,50 +21,42 @@ PDF_EXT = {".pdf"}
 SUPPORTED_EXT = RASTER_EXT | PDF_EXT
 
 
+# No service takes an image with a longer side than this, or many more bytes.
+_MOST_PIXELS = 7900
+_MOST_BYTES = 6_000_000
+
+
 @dataclass
 class LoadedPage:
-    """A single page ready for transcription.
-
-    ``image`` is the (possibly preprocessed/resized) RGB image that the
-    bounding boxes will refer to. ``orig_width``/``orig_height`` are the
-    dimensions of the user's source page, upright; if we resized before sending
-    to the API, the pipeline scales boxes back to these so the hOCR pairs with
-    the original file.
-    """
+    """A single page ready for transcription. ``image`` has the size of the user's
+    page, upright: every position in the outputs refers to it."""
 
     image: Image.Image
-    orig_width: int
-    orig_height: int
     source_path: Path
     page_index: int  # 0 for single images; page number within a PDF/multiframe
     output_stem: str  # base name for the .txt/.hocr/.png outputs
 
-    @property
-    def sent_width(self) -> int:
-        return self.image.width
-
-    @property
-    def sent_height(self) -> int:
-        return self.image.height
-
-    def to_png_bytes(self) -> bytes:
-        buf = io.BytesIO()
-        self.image.save(buf, format="PNG")
-        return buf.getvalue()
+    def for_upload(self, longest_side: int = 0) -> bytes:
+        """The page as a JPEG to send, at most ``longest_side`` pixels long (0: its own
+        size, as far as the services take it). A letter in color comes to about 1 MB,
+        where a PNG of the scan would be more than 20: that decides whether a slow
+        connection can do it. Positions come back as fractions of the page, so its
+        size doesn't matter for them."""
+        longest = min(longest_side or _MOST_PIXELS, _MOST_PIXELS)
+        while True:
+            image = self.image
+            if max(image.size) > longest:
+                image = image.copy()
+                image.thumbnail((longest, longest), Image.LANCZOS)
+            buf = io.BytesIO()
+            image.save(buf, format="JPEG", quality=90)
+            if buf.tell() <= _MOST_BYTES:
+                return buf.getvalue()
+            longest = round(max(image.size) * 0.8)
 
 
 def is_supported(path: str | Path) -> bool:
     return Path(path).suffix.lower() in SUPPORTED_EXT
-
-
-def blank_png(size: tuple[int, int]) -> bytes:
-    """A tiny solid-white PNG of the given pixel size. Gemini counts image tokens
-    geometrically (tiling by dimensions, independent of content), so counting on
-    this yields the same token count as the real page with a ~KB upload instead
-    of multiple MB -- used to make the pre-flight estimate fast."""
-    buf = io.BytesIO()
-    Image.new("RGB", size, "white").save(buf, format="PNG")
-    return buf.getvalue()
 
 
 def _is_thumbnail_frame(im: Image.Image) -> bool:
@@ -104,7 +96,24 @@ def count_content_pages(path: str | Path) -> int:
             # rather than reporting zero pages.
             return keep or n
     except Exception:
+        pass
+    try:  # what Pillow can't read, PyMuPDF will (see ``_raster_frames``)
+        with pymupdf.open(path) as doc:
+            return doc.page_count or 1
+    except Exception:
         return 1
+
+
+def page_size(path: str | Path, *, dpi: int = 300) -> tuple[int, int]:
+    """The size in pixels of a file's first page, without loading the page."""
+    path = Path(path)
+    if path.suffix.lower() in PDF_EXT:
+        with pymupdf.open(path) as doc:
+            rect = doc[0].rect
+            return round(rect.width * dpi / 72), round(rect.height * dpi / 72)
+    with Image.open(path) as im:
+        turned = im.getexif().get(274, 1) in (5, 6, 7, 8)
+        return (im.height, im.width) if turned else im.size
 
 
 def pdf_has_text_layer(
@@ -141,7 +150,7 @@ def pdf_has_text_layer(
         return False
 
 
-def _preprocess(img: Image.Image, *, enabled: bool, max_dimension: int) -> Image.Image:
+def _preprocess(img: Image.Image, *, enabled: bool) -> Image.Image:
     """Conservative preprocessing. Aggressive filters can hurt handwriting, so
     we only normalize color and apply gentle enhancement."""
     if img.mode != "RGB":
@@ -150,19 +159,13 @@ def _preprocess(img: Image.Image, *, enabled: bool, max_dimension: int) -> Image
         img = ImageEnhance.Brightness(img).enhance(1.05)
         img = ImageEnhance.Contrast(img).enhance(1.05)
         img = img.filter(ImageFilter.MedianFilter(size=3))  # mild denoise
-    if max_dimension and max(img.size) > max_dimension:
-        scale = max_dimension / max(img.size)
-        new_size = (round(img.width * scale), round(img.height * scale))
-        img = img.resize(new_size, Image.LANCZOS)
     return img
 
 
-def _raster_frames(path: Path, *, dpi: int, max_frames: int = 0) -> list[Image.Image]:
+def _raster_frames(path: Path) -> list[Image.Image]:
     """Return every content frame of a raster file (1 for normal images, N for
     multi-frame TIFF/animated GIF). Embedded thumbnails / reduced-resolution
-    preview frames (TIFF ``NewSubfileType`` flag) are skipped. ``max_frames``
-    (>0) stops early once that many content frames are collected -- used by the
-    cost estimate, which only needs the first page.
+    preview frames (TIFF ``NewSubfileType`` flag) are skipped.
 
     Tries Pillow first. Falls back to PyMuPDF (already a dependency) for
     files Pillow can't decode -- most commonly TIFFs whose compression
@@ -178,8 +181,6 @@ def _raster_frames(path: Path, *, dpi: int, max_frames: int = 0) -> list[Image.I
                 if n > 1 and _is_thumbnail_frame(im):
                     continue
                 frames.append(im.copy())
-                if max_frames and len(frames) >= max_frames:
-                    break
         if not frames:
             # Every frame was flagged; keep the first so we never return
             # nothing for an otherwise readable file.
@@ -188,30 +189,33 @@ def _raster_frames(path: Path, *, dpi: int, max_frames: int = 0) -> list[Image.I
                 frames = [im.copy()]
         return frames
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
-        return _fitz_frames(path, zoom=dpi / 72.0, max_frames=max_frames)
+        return [frame for _, frame in _iter_fitz_frames(path)]
 
 
 def _iter_fitz_frames(
-    path: Path, *, zoom: float, max_frames: int = 0, widths: list[int] | None = None
-) -> Iterator[Image.Image]:
+    path: Path,
+    *,
+    zoom: float = 0.0,
+    widths: list[int] | None = None,
+    wanted: Collection[int] | None = None,
+) -> Iterator[tuple[int, Image.Image]]:
     """Rasterize a PDF (or Pillow-undecodable file) one page at a time with
     PyMuPDF, yielding lazily so a caller can stop early -- only the current page
     is held in memory, and cancellation isn't blocked behind a whole-document
-    render. ``widths`` gives each page's width in pixels, instead of ``zoom``."""
-    yielded = 0
+    render. ``widths`` gives each page's width in pixels, instead of ``zoom``. With
+    neither, an image keeps the pixels it has."""
     with pymupdf.open(path) as doc:
-        for page in doc:
+        for i in range(doc.page_count):
+            if wanted is not None and i not in wanted:
+                continue
+            page = doc[i]
+            scale = zoom
             if widths:
-                zoom = widths[yielded] / page.rect.width
-            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-            yield Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            yielded += 1
-            if max_frames and yielded >= max_frames:
-                return
-
-
-def _fitz_frames(path: Path, *, zoom: float, max_frames: int = 0) -> list[Image.Image]:
-    return list(_iter_fitz_frames(path, zoom=zoom, max_frames=max_frames))
+                scale = widths[i] / page.rect.width
+            elif not zoom:
+                scale = page.get_image_info()[0]["width"] / page.rect.width
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            yield i, Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
 def page_stem(stem: str, index: int) -> str:
@@ -219,21 +223,25 @@ def page_stem(stem: str, index: int) -> str:
     return f"{stem}_page_{index + 1:04d}"
 
 
+def page_stems(stem: str, count: int) -> list[str]:
+    """What every page of a file is called: like the file, if it has only one."""
+    return [stem] if count <= 1 else [page_stem(stem, i) for i in range(count)]
+
+
 def iter_pages(
     path: str | Path,
     *,
     preprocess: bool = True,
-    max_dimension: int = 0,
     pdf_dpi: int = 300,
-    max_pages: int = 0,
     stem: str | None = None,
     pdf_widths: list[int] | None = None,
+    wanted: Collection[int] | None = None,
 ) -> Iterator[LoadedPage]:
     """Yield one ``LoadedPage`` at a time. PDFs are rasterized lazily (one page
     per ``next()``), so a large document doesn't block the caller in a single
     long render and only one page sits in memory at once. Raster files (usually
     1 frame; multi-frame TIFF/GIF are small) load eagerly to keep their
-    decode-fallback robust. ``max_pages`` (>0) stops after that many pages.
+    decode-fallback robust. ``wanted`` leaves out all pages but these (from 0).
     ``stem`` names the outputs (default: the file's own name). ``pdf_widths``
     renders each PDF page that many pixels wide instead of at ``pdf_dpi``."""
     path = Path(path)
@@ -242,51 +250,23 @@ def iter_pages(
         raise ValueError(f"Unsupported file type: {ext}")
     # Whether to suffix output stems with a page number -- from a cheap metadata
     # read, so it doesn't depend on having rendered everything first.
-    multi = count_content_pages(path) > 1
+    stems = page_stems(stem or path.stem, count_content_pages(path))
 
     if ext in PDF_EXT:
-        frames: Iterator[Image.Image] = _iter_fitz_frames(
-            path, zoom=pdf_dpi / 72.0, max_frames=max_pages, widths=pdf_widths
-        )
+        frames = _iter_fitz_frames(path, zoom=pdf_dpi / 72.0, widths=pdf_widths, wanted=wanted)
     else:
-        frames = iter(_raster_frames(path, dpi=pdf_dpi, max_frames=max_pages))
+        frames = enumerate(_raster_frames(path))
 
-    for i, frame in enumerate(frames):
+    for i, frame in frames:
+        if wanted is not None and i not in wanted:
+            continue
         frame = ImageOps.exif_transpose(frame)  # honor camera/scanner rotation
-        processed = _preprocess(
-            frame, enabled=preprocess, max_dimension=max_dimension
-        )
-        base = stem or path.stem
         yield LoadedPage(
-            image=processed,
-            orig_width=frame.width,
-            orig_height=frame.height,
+            image=_preprocess(frame, enabled=preprocess),
             source_path=path,
             page_index=i,
-            output_stem=page_stem(base, i) if multi else base,
+            output_stem=stems[i],
         )
-
-
-def load_pages(
-    path: str | Path,
-    *,
-    preprocess: bool = True,
-    max_dimension: int = 0,
-    pdf_dpi: int = 300,
-    max_pages: int = 0,
-) -> list[LoadedPage]:
-    """Eager list of pages -- a back-compat wrapper around ``iter_pages``.
-    ``max_pages`` (>0) loads only the first N content pages (the cost estimate
-    renders just the first page of a large file)."""
-    return list(
-        iter_pages(
-            path,
-            preprocess=preprocess,
-            max_dimension=max_dimension,
-            pdf_dpi=pdf_dpi,
-            max_pages=max_pages,
-        )
-    )
 
 
 # EXIF orientation tag -> the ``rotate`` PyMuPDF's insert_image needs to display
@@ -312,9 +292,20 @@ class OutputImage:
     data: bytes | None = None
     rotate: int = 0
     image: Image.Image | None = None
+    dpi: float = 300
 
 
-def load_output_images(path: str | Path, *, dpi: int = 300) -> list[OutputImage]:
+def _scanned_at(image: Image.Image) -> float:
+    """Its dots per inch, or the usual 300 if it doesn't say, or says something that
+    can't be. Cameras write 72, because they have to write something."""
+    try:
+        dpi = float(image.info["dpi"][0])
+    except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+        dpi = 0
+    return dpi if 100 <= dpi <= 1200 else 300
+
+
+def load_output_images(path: str | Path) -> list[OutputImage]:
     """Per content-frame images for the output searchable PDF, preserving the
     user's original as closely as the PDF format allows.
 
@@ -335,11 +326,15 @@ def load_output_images(path: str | Path, *, dpi: int = 300) -> list[OutputImage]
                     w, h = im.size
                     if rotate in (90, 270):  # upright dimensions after rotation
                         w, h = h, w
-                    return [OutputImage(width=w, height=h, data=data, rotate=rotate)]
+                    return [OutputImage(
+                        width=w, height=h, data=data, rotate=rotate, dpi=_scanned_at(im)
+                    )]
         except Exception:
             pass  # fall through to the decode path
     out = []
-    for frame in _raster_frames(path, dpi=dpi):
+    for frame in _raster_frames(path):
         img = ImageOps.exif_transpose(frame).convert("RGB")
-        out.append(OutputImage(width=img.width, height=img.height, image=img))
+        out.append(OutputImage(
+            width=img.width, height=img.height, image=img, dpi=_scanned_at(frame)
+        ))
     return out

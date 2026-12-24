@@ -84,7 +84,7 @@ def build_alto(
         # common one-image-per-file case this is exact, and for multi-page docs
         # the per-page ordering lives on Page/@PHYSICAL_IMG_NR below.
         src = _sub(desc, "sourceImageInformation")
-        _sub(src, "fileName").text = pages[0].image_name
+        _sub(src, "fileName").text = pages[0].source or pages[0].image_name
     ocrp = _sub(desc, "OCRProcessing", ID="OCR_1")
     step = _sub(ocrp, "ocrProcessingStep")
     _sub(step, "processingStepSettings").text = f"language:{language}"

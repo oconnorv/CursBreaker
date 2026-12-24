@@ -85,8 +85,7 @@ def main() -> None:
     browse_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     url = f"http://{browse_host}:{args.port}/"
 
-    # Opened twice? Show the one that's running. A second one couldn't use the
-    # port, and its clean-up below would delete the files the first is working on.
+    # Opened twice? Show the one that's running. A second one couldn't use the port.
     if _already_running(url):
         print(f"CursBreaker is already running at {url}")
         if not args.no_browser:
@@ -96,15 +95,10 @@ def main() -> None:
     import uvicorn
     from copy import deepcopy
 
-    from .server import (
-        install_access_log_filter,
-        start_autoshutdown,
-        sweep_stale_workspaces,
-    )
+    from .jobs import open_workspace
+    from .server import install_access_log_filter, start_autoshutdown
 
-    # Reclaim disk from any earlier run that exited without cleaning up: a crash
-    # or OS kill leaves its temp workspace (copied uploads + outputs) behind.
-    sweep_stale_workspaces(url, _already_running)
+    open_workspace(url, _already_running)
 
     if not args.no_browser:
         threading.Thread(

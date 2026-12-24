@@ -1,0 +1,145 @@
+// Step 1, who reads the pages, and Advanced settings. Someone who has never heard of a
+// key has to get through this, and someone who wants a certain model has to get it.
+import { check, equal, openPage, sample } from "./page.mjs";
+
+let settings, saved;
+const noKey = { set: false, hint: "", source: null };
+const withKeys = (keys, changes = {}) => sample("settings", { ...changes, keys: { ...sample("settings").keys, gemini: noKey, ...keys } });
+const server = (keyState = "valid") => (method, url, body) => {
+  if (url === "/api/settings" && method === "POST") {
+    saved.push(body);
+    for (const [name, value] of Object.entries(body)) {
+      if (name === "api_key") settings.keys.gemini = { set: true, hint: `••••${value.slice(-4)}`, source: "config" };
+      else if (name === "chosen_models") Object.assign(settings.chosen_models, value);
+      else settings[name] = value;
+    }
+  }
+  if (url === "/api/settings/chatgpt") { settings.chatgpt.signed_in = false; return { ...structuredClone(settings), ended: true }; }
+  if (url.startsWith("/api/settings")) return structuredClone(settings);
+  if (url === "/api/key-status") return { state: keyState, message: keyState === "invalid" ? "Google doesn't accept this key." : "", provider: settings.provider };
+  return undefined;
+};
+async function open(start, keyState) {
+  settings = start; saved = [];
+  return openPage(server(keyState));
+}
+
+// --- the first time ------------------------------------------------------------------ //
+let page = await open(withKeys({}));
+let { $, run } = page;
+const focused = () => run("document.activeElement");
+check("without a key, the choices and the way to a key are open", !$("who-body").hidden && $("who-chosen").hidden && $("key-help").open);
+check("every service can be chosen, and says what it is like in brief",
+  ["gemini", "anthropic", "openai"].every((id) => $("who-choices").querySelector("legend").innerHTML.includes(`value="${id}"`))
+  && $("who-choices").querySelector("legend").innerHTML.includes("<b>Google Gemini reads them</b>"));
+equal("what it costs, as it is", $("cost-note").textContent, "What Google <costs>.");
+equal("the steps to a key", $("key-steps").innerHTML, "<li>Sign in.</li><li>Copy the key.</li>");
+check("and where to start", $("key-link").href === "https://gemini/keys" && /in a new tab/.test($("key-link").textContent));
+await run("saveKey")();
+check("an empty field is pointed out", /Paste the key here first/.test($("key-problem").textContent)
+  && $("key-input").attributes["aria-invalid"] === "true" && focused() === $("key-input"));
+$("key-input").value = "AIza-mine";
+await run("saveKey")();
+equal("a key is saved for the service it is for", saved, [{ api_key: "AIza-mine" }]);
+check("once it works, only a summary is left, and the key isn't on the screen any more",
+  $("who-body").hidden && $("who-summary").textContent === "Google Gemini reads them. The key works." && $("key-input").value === ""
+  && !$("key-input").attributes["aria-invalid"], $("who-summary").textContent);
+check("and the next step is next", focused() === $("files-heading"));
+
+// --- a key that isn't accepted ------------------------------------------------------------ //
+page = await open(withKeys({ gemini: { set: true, hint: "••••1234", source: "config" } }), "invalid");
+({ $, run } = page);
+check("it says so before anything is sent", !$("who-body").hidden && /Google Gemini key ending in 1234\. It isn't accepted\./.test($("key-state").textContent)
+  && $("key-problem").textContent === "Google doesn't accept this key." && !$("key-check").hidden, $("key-state").textContent);
+run("staged.push({ id: 'a', name: 'a.tif' })");
+await run("transcribe")();
+check("nothing is started with it", /doesn't accept your key\. See step 1\./.test($("read-problem").textContent)
+  && !page.requests.some((r) => r.url === "/api/process"), $("read-problem").textContent);
+page.answer = server("valid");
+await run("checkKey")();
+check("new keys can take a minute: checked again, it works", /It works\.$/.test($("key-state").textContent), $("key-state").textContent);
+page.reply = false;
+await run("removeKey")();
+check("removing it asks first", page.asked.length === 1 && !page.requests.some((r) => r.method === "DELETE"));
+page = await open(withKeys({ gemini: { set: true, hint: "••••1234", source: "env" } }));
+({ $, run } = page);
+check("one from the computer's own settings can't be removed here", $("key-remove").hidden
+  && /from this computer's GEMINI_API_KEY setting/.test($("key-state").textContent), $("key-state").textContent);
+page = await open(withKeys({ gemini: { set: true, hint: "••••1234", source: "config" } }), "unknown");
+({ $, run } = page);
+check("no answer isn't a bad key", $("who-body").hidden && $("key-problem").textContent === ""
+  && $("who-summary").textContent === "Google Gemini reads them.", $("who-summary").textContent);
+
+// --- without an AI service -------------------------------------------------------------------- //
+page.requests.length = 0;
+await run("chooseWho")("text");
+equal("this computer reads print", saved, [{ content_type: "text" }]);
+check("which takes no key", $("key-part").hidden && !$("print-note").hidden && !$("who-done").hidden && run("readyToRead")());
+check("the languages have names", /^It is set to read English\./.test($("print-note").textContent), $("print-note").textContent);
+await run("chooseWho")("own");
+check("or the person types", run("whoReads")() === "You type or paste the text yourself." && run("readyToRead")());
+await run("chooseWho")("anthropic");
+equal("back to a service", saved[2], { provider: "anthropic", content_type: "handwriting" });
+check("which needs a key of its own", !run("readyToRead")() && $("key-help").open && /Anthropic Claude needs a key first/.test(run("whatIsMissing")()));
+
+// --- a ChatGPT plan ------------------------------------------------------------------------------ //
+page = await open(withKeys({}, { provider: "openai" }));
+({ $, run } = page);
+check("signing in comes first, and a key second", !$("plan-part").hidden && !$("plan-sign-in").hidden && !$("key-help").open
+  && $("key-help-title").textContent === "Use a key instead");
+const signedIn = { signed_in: true, account: "me@example.org", problem: "" };
+page = await open(withKeys({ openai: { set: true, hint: "••••9999", source: "config" } }, { provider: "openai", chatgpt_plan: true, chatgpt: signedIn }));
+({ $, run } = page);
+check("signed in, it says so, and as whom", $("plan-state").textContent === "Using ChatGPT plan, signed in as me@example.org"
+  && /Using ChatGPT plan\.$/.test($("who-summary").textContent) && $("plan-sign-in").hidden && !$("plan-sign-out").hidden, $("who-summary").textContent);
+check("a key that is there can be used instead, but only if someone says so", !$("key-use").hidden && $("key-state").hidden);
+run("backFromSignIn")("#signed-in");
+check("the first time, it is explained", $("plan-dialog").open);
+$("plan-dialog").close();
+run("backFromSignIn")("#signed-in");
+check("but only once, and then the next step is next", !$("plan-dialog").open && focused() === $("files-heading"));
+await run("signOut")();
+check("signed out, the key isn't used by itself: that would cost extra", !run("readyToRead")() && $("plan-sign-out").hidden
+  && !$("plan-sign-in").hidden && saved.length === 0);
+settings.chatgpt.problem = "Your organization doesn't allow it.";
+await run("loadSettings")();
+run("backFromSignIn")("#sign-in");
+equal("why it didn't work", $("plan-problem").textContent, "Your organization doesn't allow it.");
+
+// --- Advanced settings ------------------------------------------------------------------------------- //
+page = await open(sample("settings"));
+({ $, run } = page);
+const MODEL = (id, label, per_hundred_letters) => ({ id, label, purpose: "Good.", free_possible: false, per_hundred_letters, input_per_mtok: 1, output_per_mtok: 2 });
+let models = { provider: "gemini", models: [MODEL("small", "Small", 0.23), MODEL("large", "Large", 1.79)], on_plan: false, chosen: "",
+  prices_as_of: "2026-12-23", pricing_url: "https://gemini/prices" };
+const base = page.answer;
+page.answer = (method, url, body) => (url.startsWith("/api/models") ? models
+  : url === "/api/tesseract" ? { available: true, version: "5", languages: ["eng", "fra", "chi_sim"], languages_dir: "/x", error: "" } : base(method, url, body));
+await run("openAdvanced")();
+const listed = () => $("models").innerHTML;
+check("the best value comes first, and is what is recommended", /Small<\/b> \(recommended\)/.test(listed()) && !/Large<\/b> \(recommended\)/.test(listed()));
+check("each says what a hundred letters cost", /Small.*100 pages of old letters cost about 23 cents/.test(listed()) && /Large.*about \$1\.79/.test(listed()), listed());
+check("until someone chooses one, the recommended one is ticked", /value="" checked/.test(listed()) && !/value="large" checked/.test(listed()));
+run("chooseModel")({ target: { name: "model", value: "large" } });
+await page.settle();
+equal("a choice is saved for this service only", saved, [{ chosen_models: { gemini: "large" } }]);
+await run("loadModels")();
+check("and stays ticked", /value="large" checked/.test(listed()));
+$("model-name").value = " their-newest ";
+await run("useOtherModel")();
+equal("any other model can be used by its name", saved[1], { chosen_models: { gemini: "their-newest" } });
+await run("loadModels")();
+check("and is shown", /id="model-other" value="other" checked/.test(listed()) && /value="their-newest"/.test(listed()));
+models = { ...models, on_plan: true };
+await run("loadModels")();
+check("on a plan no prices are shown", !/cents|\$/.test(listed()) && /uses up more of your limits/.test($("model-prices").innerHTML));
+check("languages have names, also Tesseract's own", /> English</.test($("print-languages").innerHTML) && /> French</.test($("print-languages").innerHTML)
+  && /> chi_sim</.test($("print-languages").innerHTML), $("print-languages").innerHTML);
+
+const boxes = [{ value: "txt", checked: false }, { value: "pdf", checked: false }];
+const group = { querySelectorAll: () => boxes };
+run("saveTicked")(group, "outputs", boxes[0], (kinds) => kinds);
+check("the last box can't be unticked", boxes[0].checked && saved.length === 2 && /At least one/.test($("advanced-status").textContent));
+page.answer = (method, url, body) => (url === "/api/settings" ? page.refuse(400, "This can't be saved: pdf_dpi") : base(method, url, body));
+await run("saveAdvanced")({ pdf_dpi: 1 });
+equal("what can't be saved isn't passed over", $("advanced-status").textContent, "Not saved: This can't be saved: pdf_dpi");

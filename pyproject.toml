@@ -24,6 +24,7 @@ dependencies = [
     "anthropic>=1.0",
     "openai>=2.0",
     "platformdirs>=4.0",
+    "cryptography>=41.0.5",
     # Tesseract itself, which reads print. Everything else works without it, on the
     # computers it isn't ready-made for: Windows on ARM, and macOS before 15. (Those
     # are listed by their Darwin release. pip 24 and 25 stop with an error when told

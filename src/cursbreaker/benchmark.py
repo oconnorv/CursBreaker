@@ -353,6 +353,8 @@ def refresh(corpus: Path, *, model_tag: str = "default", force: bool = False,
             continue
         with tempfile.TemporaryDirectory() as td:
             res = process_file(image, provider, settings, Path(td))
+            if res.error:  # an empty answer in the cache would count as a bad reading
+                raise RuntimeError(f"{image.name}: {res.error}")
             txt = _read(Path(td) / res.txt_name) if res.txt_name else ""
         out.write_text(txt or "", "utf-8")
         n += 1

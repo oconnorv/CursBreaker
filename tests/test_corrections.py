@@ -1,5 +1,6 @@
-"""Checking and correcting a finished transcription: the correction screen's API,
-what ends up in the output files, and that a person's work isn't lost on the way.
+"""Checking and correcting a finished transcription, or giving a page another text: the
+correction screen's API, what ends up in the output files, and that a person's work isn't
+lost on the way.
 
 The page is drawn by the test (see ``test_ink``), so the true place of every word
 is known.
@@ -10,15 +11,20 @@ import io
 import re
 import time
 import zipfile
+from pathlib import Path
 
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from cursbreaker import server
+from cursbreaker import jobs, server
 from cursbreaker.hocr import read_hocr
-from cursbreaker.models import LineBox, OcrWord, PageResult, PixelBox, TokenUsage, TranscribedLine
+from cursbreaker.models import (
+    LineBox, OcrWord, PageResult, PixelBox, TokenUsage, TranscribedLine,
+)
+from cursbreaker.prompts import PROMPT_TRANSCRIBE
+from cursbreaker.providers import Trouble
 from cursbreaker.review import LineEdit, apply_edits, page_view
 from test_ink import H, LETTER, W, draw
 
@@ -32,7 +38,7 @@ class Reader:
     also sees a page number, which the transcription leaves out."""
 
     def __init__(self, truth):
-        self.usage, self.stopped_early = TokenUsage(), False
+        self.model, self.usage_by_model, self.stopped_early = "reader", {}, False
         self.boxes = [
             LineBox(text=text, box_2d=[
                 round(1000 * min(b.y0 for _, b in words) / H), round(1000 * words[0][1].x0 / W),
@@ -48,22 +54,6 @@ class Reader:
 
     def detect_lines(self, image_png, mime="image/png", note=""):
         return self.boxes
-
-
-@pytest.fixture(autouse=True)
-def workspace(tmp_path, monkeypatch):
-    """A workspace of the test's own, as a fresh launch would have."""
-    _launch(monkeypatch, tmp_path / "cursbreaker_first")
-
-
-def _launch(monkeypatch, base):
-    for folder in ("jobs", "stage"):
-        (base / folder).mkdir(parents=True)
-    monkeypatch.setattr(server, "_BASE", base)
-    monkeypatch.setattr(server, "JOBS_DIR", base / "jobs")
-    monkeypatch.setattr(server, "STAGE_DIR", base / "stage")
-    monkeypatch.setattr(server, "JOBS", {})
-    monkeypatch.setattr(server, "_RESTORED", [])
 
 
 @pytest.fixture
@@ -84,8 +74,8 @@ def scan(letter):
 @pytest.fixture
 def result(letter, scan, monkeypatch):
     """The result of transcribing the letter."""
-    monkeypatch.setattr(server, "make_provider", lambda settings: Reader(letter[1]))
-    client.post("/api/settings", json={"api_key": API_KEY})
+    monkeypatch.setattr(jobs, "make_provider", lambda settings: Reader(letter[1]))
+    client.post("/api/settings", json={"api_key": API_KEY, "mode": "two_pass"})
     staged = client.post("/api/upload", files={"files": (NAME, scan)}).json()["files"]
     started = client.post("/api/process", json={"file_ids": [staged[0]["id"]]})
     return _finish(started)["results"][0]
@@ -122,10 +112,14 @@ def _barrel_to_bushel(lines):
     lines[1].update(text=lines[1]["text"].replace("Barrel", "Bushel"), checked=True)
 
 
-def _state():
-    """The latest job's first result, as the page sees it."""
-    job_id = client.get("/api/session").json()["job_id"]
-    return client.get(f"/api/jobs/{job_id}").json()["results"][0]
+def _job():
+    """The latest job, as the page sees it."""
+    return client.get(f"/api/jobs/{client.get('/api/jobs').json()['jobs'][0]['id']}").json()
+
+
+def _folder():
+    """What is in the person's own folder for it: the text of each file by its name."""
+    return {path.name: path.read_bytes() for path in Path(_job()["folder"]).iterdir()}
 
 
 # --- what the screen shows ------------------------------------------------ #
@@ -182,10 +176,15 @@ def test_a_correction_reaches_every_output_file(result, letter):
     assert 'CONTENT="Bushel"' in alto and "Barrel" not in alto
     assert alto.count('CS="true"') == 1
 
+    page = client.get(result["html"]).text
+    assert "a Bushel of Flour" in page and "Barrel" not in page
+    assert "A person has checked 1 of its 17 lines." in page
+
     pdf = client.get(result["pdf"]).content
     with pymupdf.open(stream=pdf) as new, pymupdf.open(stream=before) as old:
         assert not new[0].search_for("Barrel")
         (hit,) = new[0].search_for("Bushel")
+        hit *= pymupdf.Matrix(300 / 72, 300 / 72)  # from points to dots
         true = dict(letter[1][1])["Barrel"]
         # The corrected word is found where the word is written.
         assert true.x0 <= (hit.x0 + hit.x1) / 2 <= true.x1
@@ -198,6 +197,8 @@ def test_the_zip_has_the_corrections_too(result):
     _correct(result, _barrel_to_bushel)
     job = result["txt"].split("/")[3]
     zipped = client.get(f"/api/download/{job}.zip?types=txt,hocr")
+    # It is called what the batch is called, not "download (3).zip".
+    assert "Letter%20%231%2C%20100%25.zip" in zipped.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(zipped.content)) as z:
         assert len(z.namelist()) == 2
         assert all(b"Bushel" in z.read(name) for name in z.namelist())
@@ -207,7 +208,7 @@ def test_extra_lines_join_the_text_file_once_checked(result):
     assert "page 7" not in client.get(result["txt"]).text
     _correct(result, lambda lines: lines[-1].update(checked=True))
     assert client.get(result["txt"]).text.endswith("page 7")
-    assert result["pages"][0]["doubts"] == 1 and _state()["pages"][0]["doubts"] == 0
+    assert result["pages"][0]["doubts"] == 1 and _job()["results"][0]["pages"][0]["doubts"] == 0
 
 
 def test_emptied_lines_are_left_out_of_every_file(result):
@@ -224,8 +225,8 @@ def test_a_pdf_that_kept_its_own_text_is_left_alone(letter, monkeypatch):
     source = pymupdf.open()
     source.new_page().insert_text((72, 72), "Typed, and searchable already.\n" * 9)
     source = source.tobytes()
-    monkeypatch.setattr(server, "make_provider", lambda settings: Reader(letter[1]))
-    client.post("/api/settings", json={"api_key": API_KEY})
+    monkeypatch.setattr(jobs, "make_provider", lambda settings: Reader(letter[1]))
+    client.post("/api/settings", json={"api_key": API_KEY, "mode": "two_pass"})
     staged = client.post("/api/upload", files={"files": ("typed.pdf", source)}).json()["files"]
     result = _finish(client.post("/api/process", json={
         "file_ids": [staged[0]["id"]], "skip_existing_text_overlay": True,
@@ -236,16 +237,6 @@ def test_a_pdf_that_kept_its_own_text_is_left_alone(letter, monkeypatch):
 
 
 # --- not losing anyone's work ---------------------------------------------- #
-def test_only_a_real_download_counts_as_downloaded(result):
-    assert not _state()["undownloaded"]
-    _correct(result, _barrel_to_bushel)
-    assert _state()["undownloaded"]
-    assert client.get(result["txt"] + "?probe=1").json() == {"ok": True}
-    assert _state()["undownloaded"]  # that only got the file ready
-    client.get(result["txt"])
-    assert not _state()["undownloaded"]
-
-
 def test_a_full_disk_keeps_what_was_saved_before(result, monkeypatch):
     _correct(result, _barrel_to_bushel)
     before = _lines(result)
@@ -267,53 +258,209 @@ def test_a_file_that_cannot_be_written_is_reported_before_the_download(result, m
         raise OSError(errno.ENOSPC, "No space left on device")
 
     with monkeypatch.context() as patch:
-        patch.setattr(server, "write_outputs", full)
+        patch.setattr(jobs, "write_outputs", full)
         answer = client.get(result["txt"] + "?probe=1")
         assert answer.status_code == 507 and "no space left" in answer.json()["detail"]
     assert "Bushel" in client.get(result["txt"]).text  # and it can be tried again
 
 
+def test_corrections_reach_the_persons_folder_when_the_screen_is_closed(result):
+    before = _folder()
+    assert len(before) == 5 and not _job()["results"][0]["unsaved"]
+    _correct(result, _barrel_to_bushel)
+    assert _job()["results"][0]["unsaved"] and _folder() == before
+    saved = client.post(f"/api/jobs/{_job()['id']}/save").json()
+    assert not saved["results"][0]["unsaved"] and saved["folder_problem"] == ""
+    now = _folder()
+    assert set(now) == set(before)  # in place of the files that were there
+    assert all(b"Bushel" in now[name] for name in now if not name.endswith(".pdf"))
+    assert now["Letter #1, 100%.pdf"] == client.get(result["pdf"]).content
+
+
 @pytest.mark.parametrize("crashed", [False, True])
-def test_undownloaded_corrections_come_back_after_a_restart(
-    result, monkeypatch, tmp_path, crashed
-):
+def test_corrections_are_saved_when_the_program_ends_or_starts_again(result, crashed):
     _correct(result, _barrel_to_bushel)
-    first = server._BASE
     if not crashed:
-        server._cleanup_workspace()
-    _launch(monkeypatch, tmp_path / "cursbreaker_second")
-    server.sweep_stale_workspaces()
-
-    job_id = client.get("/api/session").json()["job_id"]
-    job = client.get(f"/api/jobs/{job_id}").json()
-    assert job["restored"] and job["status"] == "done"
-    back = job["results"][0]
-    assert back["undownloaded"] and back["pages"][0]["checked"] == 1
-    assert not (first / "stage").exists()  # the scans themselves aren't needed for it
-    # They can be corrected further, and downloaded.
-    _correct(back, lambda lines: lines[0].update(text="Letters and Orders", checked=True))
-    text = client.get(back["txt"]).text
-    assert text.startswith("Letters and Orders\n") and "Bushel" in text
-    # Now that they are, nothing has to be kept.
-    server._cleanup_workspace()
-    assert not first.exists() and not server._BASE.exists()
+        jobs.tidy_up()
+        assert any(b"Bushel" in data for data in _folder().values())
+    jobs.open_workspace()  # the next launch
+    assert any(b"Bushel" in data for data in _folder().values())
+    # The batch is still there too, to go on with it.
+    job = _job()
+    assert job["status"] == "done" and job["results"][0]["pages"][0]["checked"] == 1
+    _correct(job["results"][0], lambda lines: lines[0].update(text="Letters, Orders", checked=True))
+    text = client.get(job["results"][0]["txt"]).text
+    assert text.startswith("Letters, Orders\n") and "Bushel" in text
 
 
-def test_nothing_comes_back_when_there_is_nothing_to_lose(result, monkeypatch, tmp_path):
-    _correct(result, _barrel_to_bushel)
-    client.get(result["txt"])
-    first = server._BASE
-    _launch(monkeypatch, tmp_path / "cursbreaker_second")
-    server.sweep_stale_workspaces()
-    assert not first.exists()
-    assert client.get("/api/session").json() == {"job_id": None}
+def test_a_page_cannot_be_changed_while_its_file_is_being_read(result):
+    (job,) = jobs.JOBS.values()
+    job._in_work = list(job.files)
+    url = result["pages"][0]["url"]
+    for answer in (
+        _correct(result, _barrel_to_bushel), client.post(f"{url}/again"),
+        client.put(f"{url}/text", json={"text": "Mine"}), client.post(f"{url}/other"),
+    ):
+        assert answer.status_code == 409 and "is being read" in answer.json()["detail"]
+    assert [line["text"] for line in _lines(result)] == [*LETTER, "page 7"]
 
 
 def test_api_keys_are_not_written_into_the_workspace(result):
     _correct(result, _barrel_to_bushel)
-    records = list(server._BASE.rglob("job.json"))
+    records = list(jobs.workspace().rglob("job.json"))
     assert len(records) == 1
     assert API_KEY not in records[0].read_text("utf-8")
+
+
+# --- another text for a page ------------------------------------------------- #
+class Stronger(Reader):
+    """The other models of the service. They read a word as the first one didn't."""
+
+    refuses: dict = {}  # what some of them raise
+    asked: list = []
+
+    def __init__(self, truth, settings):
+        super().__init__(truth)
+        self.model = settings.model
+
+    def transcribe_text(self, image_png, mime="image/png", note=""):
+        self.asked.append(self.model)
+        self.usage_by_model[self.model] = TokenUsage(input=1000, output=1000, calls=1)
+        if self.model in self.refuses:
+            raise self.refuses[self.model]
+        return "\n".join(LETTER).replace("Barrel", "Kettle")
+
+
+@pytest.fixture
+def stronger(result, letter, monkeypatch):
+    """The letter has been read by the best-value model. Now the others can be asked."""
+    monkeypatch.setattr(Stronger, "refuses", {})
+    monkeypatch.setattr(Stronger, "asked", [])
+    monkeypatch.setattr(jobs, "make_provider", lambda settings: Stronger(letter[1], settings))
+    (job,) = jobs.JOBS.values()
+    page = job.page(job.files[0].pages[0])
+    page.read_by = "gemini-3.5-flash-lite"
+    jobs.save_page(job.folder, page)
+    return Stronger
+
+
+def _url(result):
+    return result["pages"][0]["url"]
+
+
+def test_a_page_that_came_out_badly_can_be_read_by_a_stronger_model(result, stronger):
+    _correct(result, _barrel_to_bushel)
+    about = client.get(f"{_url(result)}/again").json()
+    assert about["ready"] and about["again"] and about["stronger"]
+    assert about["model"] == "gemini-3.1-pro-preview"
+    assert 0 < about["cost_low"] < about["cost_high"] < 0.2
+
+    page = client.post(f"{_url(result)}/again").json()
+    assert stronger.asked == ["gemini-3.1-pro-preview"]
+    assert page["lines"][1]["text"] == "sent down a Kettle of Flour to"
+    assert page["other"] == "earlier" and not any(line["checked"] for line in page["lines"])
+    # Its words are on the ink like all others.
+    assert all(len(line["words"]) == len(line["text"].split()) for line in page["lines"])
+
+    job = _job()
+    assert job["tokens"]["models"] == ["Gemini 3.1 Pro (preview)"] and job["tokens"]["cost"] > 0
+    assert "Kettle" in client.get(result["txt"]).text
+    hocr = client.get(result["hocr"]).text  # says who has read it
+    assert re.search(r'name="ocr-system" content="[^"]*gemini-3\.1-pro-preview', hocr)
+
+
+def test_no_text_of_a_page_is_lost_by_trying_another(result, stronger):
+    _correct(result, _barrel_to_bushel)
+    corrected = _lines(result)
+    client.post(f"{_url(result)}/again")
+    back = client.post(f"{_url(result)}/other").json()
+    assert back["lines"] == corrected and back["other"] == "newer"
+    assert "Bushel" in client.get(result["txt"]).text
+    newer = client.post(f"{_url(result)}/other").json()
+    assert newer["other"] == "earlier" and "Kettle" in newer["lines"][1]["text"]
+    client.post("/api/jobs/%s/save" % _job()["id"])
+    assert b"Kettle" in _folder()["Letter #1, 100%.txt"]
+
+
+@pytest.mark.parametrize("kind", ["model", "tomorrow"])
+def test_with_a_free_key_the_best_free_model_reads_it(result, stronger, kind):
+    # Google's strongest model takes a key with billing. Nobody can tell beforehand.
+    assert client.get(f"{_url(result)}/again").json()["or_free"] == "Gemini 4 Hydrogen"
+    stronger.refuses = {"gemini-3.1-pro-preview": Trouble(kind, "Not with this key.")}
+    page = client.post(f"{_url(result)}/again").json()
+    assert stronger.asked == ["gemini-3.1-pro-preview", "gemini-4-hydrogen"]
+    assert "Kettle" in page["lines"][1]["text"]
+
+
+def test_if_reading_again_fails_the_page_stays_as_it_was(result, stronger):
+    before = client.get(_url(result)).json()
+    everyone = ("gemini-3.1-pro-preview", "gemini-4-hydrogen", "gemini-3.8-flash")
+    stronger.refuses = dict.fromkeys(everyone, Trouble("tomorrow", "No more pages today."))
+    answer = client.post(f"{_url(result)}/again")
+    assert (answer.status_code, answer.json()["detail"]) == (502, "No more pages today.")
+    assert tuple(stronger.asked) == everyone
+    # Trouble that another model wouldn't get around isn't tried on all of them.
+    stronger.asked.clear()
+    stronger.refuses = {everyone[0]: Trouble("credit", "No credit left.")}
+    assert client.post(f"{_url(result)}/again").json()["detail"] == "No credit left."
+    assert stronger.asked == ["gemini-3.1-pro-preview"]
+    assert client.get(_url(result)).json() == before
+
+
+def test_a_blank_answer_does_not_replace_a_text(result, stronger, monkeypatch):
+    monkeypatch.setattr(Stronger, "transcribe_text", lambda self, *a, **k: "")
+    monkeypatch.setattr(Stronger, "detect_lines", lambda self, *a, **k: [])
+    answer = client.post(f"{_url(result)}/again")
+    assert answer.status_code == 502 and "found no writing" in answer.json()["detail"]
+    assert _lines(result)[0]["text"] == LETTER[0]
+
+
+def test_without_a_key_nobody_is_sent_into_a_dead_end(result, stronger):
+    client.delete("/api/settings/api_key")
+    assert client.get(f"{_url(result)}/again").json()["ready"] is False
+
+
+def test_a_text_that_someone_has_typed_goes_on_the_ink(result, letter):
+    typed = "\n".join(LETTER).replace("Barrel", "Basket")
+    page = client.put(f"{_url(result)}/text", json={"text": f"```\n{typed}\n```"}).json()
+    assert [line["text"] for line in page["lines"]] == typed.splitlines()  # no fence from a chat
+    placed = [
+        true.x0 <= (x0 + x1) / 2 <= true.x1 and true.y0 <= (y0 + y1) / 2 <= true.y1
+        for line, words in zip(page["lines"], letter[1])
+        for (x0, y0, x1, y1), (_, true) in zip(line["words"], words)
+    ]
+    assert len(placed) > 90 and sum(placed) / len(placed) > 0.95
+    assert page["other"] == "earlier"
+    assert "Basket" in client.get(result["txt"]).text
+    for nothing in ("", " \n "):
+        answer = client.put(f"{_url(result)}/text", json={"text": nothing})
+        assert answer.status_code == 400 and "Type or paste" in answer.json()["detail"]
+
+
+def test_a_batch_that_nobody_reads_gets_its_text_page_by_page(scan, monkeypatch):
+    def no_service(settings):
+        raise AssertionError("an AI service was asked")
+
+    monkeypatch.setattr(jobs, "make_provider", no_service)
+    client.post("/api/settings", json={"content_type": "own"})  # and no key
+    staged = client.post("/api/upload", files=[
+        ("files", (name, scan)) for name in ("one.png", "two.png")
+    ]).json()["files"]
+    first, second = _finish(client.post("/api/process", json={
+        "file_ids": [f["id"] for f in staged],
+    }))["results"]
+    assert _job()["unfinished"] and _job()["with_text"] == 0 and _job()["folder"] == ""
+    assert client.get(_url(first)).json()["lines"] == []
+    client.put(f"{_url(first)}/text", json={"text": "\n".join(LETTER)})
+    client.post(f"/api/jobs/{_job()['id']}/save")
+    assert _job()["unfinished"] and _job()["with_text"] == 1
+    assert sorted(_folder()) == ["one.alto.xml", "one.hocr", "one.html", "one.pdf", "one.txt"]
+    client.put(f"{_url(second)}/text", json={"text": "\n".join(LETTER)})
+    assert not _job()["unfinished"]
+
+
+def test_a_chat_in_the_browser_is_asked_the_same_as_a_service():
+    assert client.get("/api/question").json() == {"text": PROMPT_TRANSCRIBE}
 
 
 # --- opening finished files to correct them later --------------------------- #
@@ -327,11 +474,12 @@ def test_finished_files_can_be_opened_and_corrected_later(result, scan, monkeypa
     def no_service(settings):
         raise AssertionError("opening finished files must not use an AI service")
 
-    monkeypatch.setattr(server, "make_provider", no_service)
-    client.delete("/api/settings/api-key")  # nor need a key
+    monkeypatch.setattr(jobs, "make_provider", no_service)
+    client.delete("/api/settings/api_key")  # nor need a key
     again = _finish(_open(source, ("letter.hocr", hocr)))["results"][0]
     assert again["error"] is None
-    assert not list(server.STAGE_DIR.rglob("[Ll]etter.*"))  # the copies are gone already
+    client.post("/api/clear")
+    assert not list(jobs.uploads().iterdir())  # the copies aren't needed any more
     reopened = _lines(again)
     for key in ("text", "box", "words", "checked", "doubt"):
         assert [line[key] for line in reopened] == [line[key] for line in lines]
@@ -388,7 +536,7 @@ def test_opening_the_wrong_files_explains_itself(result, scan):
     ]:
         answer = _open(*files)
         assert answer.status_code == 400 and message in answer.json()["detail"]
-    assert not list(server.STAGE_DIR.glob("*/a.*"))  # nothing left behind
+    assert not list(jobs.uploads().glob("*/a.*"))  # nothing left behind
 
 
 def test_a_scan_that_does_not_fit_its_text_is_refused(result, scan):
@@ -472,6 +620,15 @@ def test_edits_are_kept_on_the_page_and_on_one_line():
     assert page.lines[0].text == "pasted from elsewhere"
     box = page.lines[0].box
     assert 0 <= box.x0 < box.x1 <= W and 0 <= box.y0 < box.y1 <= H
+
+
+def test_a_page_that_could_not_be_read_says_why_until_it_has_a_text():
+    page = _page()
+    page.problem = "The service was too busy."
+    assert page_view(page)["problem"] == "The service was too busy."
+    image = Image.new("L", (400, 300), "white")
+    edited = apply_edits(page, image, [LineEdit(id=1, text="Mine", box=(10, 10, 100, 40))])
+    assert page_view(edited)["problem"] == ""
 
 
 def test_a_second_reading_that_only_differs_in_punctuation_is_not_shown():

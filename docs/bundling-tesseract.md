@@ -1,6 +1,6 @@
 # Tesseract in CursBreaker
 
-**Printed only**, and the optional refinement of word positions, use
+Reading print (**This computer reads them**), and the optional refinement of word positions, use
 [Tesseract](https://github.com/tesseract-ocr/tesseract). It is built in: people who use
 CursBreaker don't install it, and can't have a version that doesn't fit.
 
@@ -24,7 +24,7 @@ CursBreaker don't install it, and can't have a version that doesn't fit.
 
 A language is one `.traineddata` file. They are looked for in this order:
 
-1. The user's own folder, which Settings → Advanced names:
+1. The user's own folder, which **Advanced settings** names:
    - Windows: `%LOCALAPPDATA%\CursBreaker\tesseract\tessdata`
    - macOS: `~/Library/Application Support/CursBreaker/tesseract/tessdata`
    - Linux: `~/.local/share/CursBreaker/tesseract/tessdata`
@@ -36,7 +36,7 @@ A language is one `.traineddata` file. They are looked for in this order:
 
 `pyproject.toml` leaves `tesserocr` out where there is no ready-made package, so that
 CursBreaker can still be installed there: on macOS before 15, and for Python on Windows
-with an ARM processor. Settings then says why **Printed only** isn't available. Everything
+with an ARM processor. CursBreaker then says why it can't read print there. Everything
 else works.
 
 ### Older Macs

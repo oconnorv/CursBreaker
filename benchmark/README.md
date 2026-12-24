@@ -5,7 +5,7 @@ ground-truth corpus of 19th–20th-century record types, reported **by stratum**
 (type × difficulty × era). Scorer: [`src/cursbreaker/benchmark.py`](../src/cursbreaker/benchmark.py).
 
 This is a **periodic benchmark**, not a per-commit CI gate: generating hypotheses
-calls the Gemini API (costs tokens), but **scoring runs against cached outputs**,
+calls the AI service that is chosen in CursBreaker (which may cost money), but **scoring runs against cached outputs**,
 so it's free and deterministic once the cache exists.
 
 ## Layout
@@ -47,7 +47,7 @@ single tokens. CER/WER are meaningless without a fixed policy — this is it.
 ## Adding a document
 1. Drop the page image in `images/` and add a `manifest.csv` row.
 2. Generate the model hypothesis:
-   `python -m cursbreaker.benchmark --refresh` (needs your API key; costs tokens;
+   `python -m cursbreaker.benchmark --refresh` (needs your key, and may cost money;
    caches to `cache/<id>.<tag>.txt`). Or run CursBreaker yourself and copy its
    `.txt` into `cache/<id>.default.txt`.
 3. **Correct it into ground truth:** copy the cached hypothesis to `gt/<id>.txt`
@@ -102,7 +102,6 @@ writing. *On the ink* is what it does now (`align.py`, then `ink.py`).
 | text returned without its line breaks | 4.6% | 96.8% |
 | one box for each paragraph | 6.2% | 94.8% |
 | right at the top, 2 / 3 lines too low at the bottom | 17 / 10% | 99 / 90% |
-| no boxes at all | 18.8% | 90.8% |
 
 Ruled paper, pages tilted by up to 2.5°, faded ink, writing that shows through
 from the back and scans of only 900 pixels all stay between 96 and 99%. On blank,
@@ -118,6 +117,20 @@ boxes fit tighter (overlap with the true box 0.76 without it, 0.92 with it).
 every line of 10 of the pages (words run together, split, left out, added or misread)
 and then corrected, 96% of the words are on target; 98% are when the line was read
 right from the start.
+
+### Text that someone typed or pasted
+
+Here nothing but the text is known. `guess_boxes` in `ink.py` sets the lengths of its
+lines against the rows of writing, and then the words are settled on the ink as above.
+
+| The same 20 Washington pages | On target |
+|---|---|
+| the full page | 98.2% |
+| only the first six lines, the rest of the paper blank | 97.9% |
+| one, two or three lines, on blank paper or filling the picture (7 of the pages) | 99–100% |
+| the full text without its line breaks | 0% |
+
+On the four Bentham pages it is 97–100%.
 
 ### Letters written on both ways
 
@@ -136,6 +149,19 @@ each way of writing is settled on the ink by itself.
 - **Placing.** On 20 pages made like that, 91% of the upright words and 90% of those
   written across are on target, against 98% for the same pages without the second
   layer. After corrections as above it is 89% and 91%.
+
+### Once or twice
+
+One request for text and places together, or one for the text and then one for the
+places. The same handwritten pages, read by Claude models:
+
+| Model | Letters / words wrong, asked twice | Asked once | Words on target, twice / once |
+|---|---|---|---|
+| small | 0.8 / 3.0% | 1.3 / 5.2% | 99.6 / 98.7% |
+| middle | 0.3 / 1.8% | 0.3 / 1.8% | 99.0 / 99.0% |
+| flagship | 0.5 / 2.8% | 0.5 / 2.8% | 99.1 / 99.1% |
+
+So CursBreaker asks once, which costs about half as much.
 
 **Limits.** The model readings are by Claude models only, given CursBreaker's own
 prompts outside the app. Gemini and ChatGPT weren't measured. Every page is

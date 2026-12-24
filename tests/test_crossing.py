@@ -18,7 +18,7 @@ from cursbreaker.config import Settings
 from cursbreaker.crossing import each_way, turned_writing
 from cursbreaker.hocr import read_hocr, word_boxes_for_line
 from cursbreaker.models import LineBox, PixelBox, TokenUsage, TranscribedLine
-from cursbreaker.pipeline import JobCancelled, load_page, process_file
+from cursbreaker.pipeline import load_page, process_file
 from cursbreaker.review import LineEdit, apply_edits, page_view
 from test_ink import FONT, LETTER, draw
 
@@ -109,7 +109,7 @@ def transcribe(reader, folder, **settings):
     reader.page.save(folder / "letter.png")
     result = process_file(folder / "letter.png", reader, Settings(**settings), folder / "out")
     assert result.error is None
-    return load_page(folder / "out", "letter.png")
+    return load_page(folder / "out", "letter.jpg")
 
 
 def on_target(page, truth):
@@ -296,10 +296,10 @@ def test_nothing_more_is_asked_once_cancelled(tmp_path):
     image, truth = crossed()
     reader = Reader(image, truth)
     image.save(tmp_path / "letter.png")
-    with pytest.raises(JobCancelled):
-        process_file(tmp_path / "letter.png", reader, Settings(), tmp_path / "out",
-                     should_cancel=lambda: len(reader.asked) == 3)
+    result = process_file(tmp_path / "letter.png", reader, Settings(mode="two_pass"),
+                          tmp_path / "out", should_cancel=lambda: len(reader.asked) == 3)
     assert reader.asked == [(0, True), (0, True), (90, True)]
+    assert result.n_left == 1 and not result.names
 
 
 def test_without_ink_to_go_by_words_are_shared_out_along_the_line():

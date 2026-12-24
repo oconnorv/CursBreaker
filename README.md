@@ -2,29 +2,26 @@
 
 **Turn handwriting into searchable text — and know where every word sits on the page.**
 
-CursBreaker is a small, local desktop application (it runs in your browser) that
-sends document images to the AI service of your choice — **Google Gemini**,
-**Anthropic Claude** or **OpenAI ChatGPT** — for high-accuracy handwriting
-transcription, then produces, for each document:
+CursBreaker is a small, free program that runs on your own computer, in your browser.
+It is made for libraries, archives and historical societies, whatever their budget. An
+AI service of your choice, **Google Gemini**, **Anthropic Claude** or **OpenAI
+ChatGPT**, reads the handwriting. CursBreaker puts every word in its place on the scan
+and makes these files of each document:
 
-1. a plain-text transcription (`.txt`);
-2. a **searchable PDF** (`.pdf`) — the scan, with the text lying invisibly on top
-   of the handwriting it belongs to;
-3. a valid **hOCR** file (`.hocr`) that pairs the transcribed words with their
-   pixel locations on the image — making the page keyword-searchable and
-   findable, the same way Tesseract or ABBYY output works for printed text; and
-4. an **ALTO XML** file (`.alto.xml`) — the same word geometry in the Library of
-   Congress's preservation format, for ALTO/METS-based repositories.
+| File | What it is for |
+|---|---|
+| Text (`.txt`) | Just the text, to use in other programs. |
+| Web page (`.html`) | For reading. It is easy to enlarge, to have read aloud, and to put on a website. |
+| **Searchable PDF** (`.pdf`) | Your scan. You can search it for words and copy them, and screen readers can read it. |
+| hOCR (`.hocr`) | For library systems: every word and its place on the page. CursBreaker can open it again to correct the text later. |
+| ALTO (`.alto.xml`) | The same in the Library of Congress's format, for repositories that use ALTO/METS. |
 
-No transcription is perfect, so there is also a simple screen to **check and
-correct** it: every line of the scan with its text right below. Corrections go
-into all four files.
+No transcription is perfect, so there is also a simple screen to **check and correct**
+it: every line of the scan with its text right below. Corrections go into all the files.
 
-You bring your **own** API key for whichever service you use; CursBreaker never
-ships or phones home with anyone else's. Pick the service your institution has
-approved — the pipeline, the settings and the output files are identical either
-way, and each service keeps its own saved key, so switching back and forth
-never means pasting a key again.
+**It can cost nothing.** Google reads up to about 500 pages a day for free. If you have a
+ChatGPT plan, you can sign in with it instead. Print is read on your own computer, and
+you can also type or paste a text yourself. See [What does it cost?](#what-does-it-cost)
 
 ---
 
@@ -43,7 +40,7 @@ AI models read handwriting well, but are often vague about where on the page it
 is. So CursBreaker takes *what* the page says from the model, and treats *where*
 it says so as a hint only:
 
-1. **Ask.** Every provider is asked for the same thing, in the same words (the
+1. **Ask.** Every service is asked for the same thing, in the same words (the
    prompts live in one place, `src/cursbreaker/prompts.py`): the text, and a rough
    box for each line as `box_2d = [ymin, xmin, ymax, xmax]`, normalized to a
    0–1000 grid (origin top-left).
@@ -58,7 +55,9 @@ it says so as a hint only:
 Steps 2 and 3 run on your own computer, in about half a second per page. They
 make no AI call, cost nothing and never change the wording. Where there is no
 writing to go by (a page that is blank or badly damaged), the model's boxes are used
-as they are and each line is shared out between its words by their length.
+as they are and each line is shared out between its words by their length. For text that
+came without any boxes, because a person typed it, step 3 sets the lengths of its lines
+against the rows of writing.
 
 On 24 pages of 18th- and early 19th-century handwriting whose words had been marked
 by hand, about 98 in 100 words end up in the right place, even when the model's own
@@ -89,7 +88,7 @@ Use `cursbreaker --no-browser --port 9000` to change the defaults.
 
 ### Printed text
 
-**Printed only** reads typeset pages on your own computer, with
+**This computer reads them** reads typeset pages on your own computer, with
 [Tesseract](https://github.com/tesseract-ocr/tesseract): no AI service, no key, no
 cost. Tesseract is part of CursBreaker, so there is nothing else to install.
 
@@ -99,89 +98,104 @@ cost. Tesseract is part of CursBreaker, so there is nothing else to install.
   have 19 others: European languages, Latin, Hebrew, and German in Fraktur type
   (`deu_latf`). To add one, download its file from
   [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) (`fra.traineddata`
-  for French) into the folder named under **Settings → Advanced**. Enter the code there
-  as the "Tesseract language" to use it; `eng+fra` reads both at once.
+  for French) into the folder named under **Advanced settings → Print**. It can then be
+  ticked there, also together with others.
 - **Older computers.** On a Mac this needs macOS 15 or later, and it isn't available
   for Python on Windows with an ARM processor. Everything else in CursBreaker works
   there. ([How to get it on an older Mac](docs/bundling-tesseract.md#older-macs).)
 
-## Get an API key
+## Choose how your pages are read
 
-**New to this? Don't worry.** CursBreaker uses a hosted AI service to read
-handwriting, and that service needs to know the requests are coming from you.
-An **API key** is how you do that: think of it as a long password that lets
-CursBreaker use the service on your behalf. You create it once, paste it into
-CursBreaker, and you're set. You bring your **own** key — CursBreaker never
-ships or borrows anyone else's. (**Printed only** mode and correcting finished
-files don't use an AI service, so they need no key.)
+The first step on the screen offers these ways. You can change your mind at any time.
 
-Pick whichever service you (or your institution) prefer in **Settings → AI
-service**, then create a key for it:
+| Way | What you need | What it costs |
+|---|---|---|
+| **Google Gemini** | A Google account, and a key | Free for up to about 500 pages a day |
+| **OpenAI ChatGPT** | A ChatGPT plan to sign in with, or a key | Included in the plan, or about 1½ cents a page |
+| **Anthropic Claude** | An account with credit, and a key | About 2 cents a page |
+| **This computer reads them** | Nothing. Only for printed and typed pages | Free, and needs no internet |
+| **I type or paste the text myself** | Nothing | Free, and needs no internet |
 
-| Service | Where to create a key | Environment variable |
+### A key
+
+A **key** (API key) is like a password. It lets CursBreaker use the service for you.
+You get it once, paste it into CursBreaker, and are done. The screen leads you through
+it, step by step.
+
+| Service | Where to get a key | Environment variable |
 | --- | --- | --- |
 | Google Gemini | <https://aistudio.google.com/apikey> | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
-| Anthropic Claude | <https://console.anthropic.com/settings/keys> | `ANTHROPIC_API_KEY` |
+| Anthropic Claude | <https://platform.claude.com/keys/api-keys> | `ANTHROPIC_API_KEY` |
 | OpenAI ChatGPT | <https://platform.openai.com/api-keys> | `OPENAI_API_KEY` |
 
-Sign in, create a key, copy it, then open **Settings** in CursBreaker, paste it
-into the **API key** box and click **Save key**. The in-app help under that box
-walks through the same steps for whichever service you've selected.
+Your keys stay on your computer, in a file that only you can open, and are sent only to
+the service they belong to. Each service has its own, so you can switch back and forth.
+If you set the environment variable, it is used instead of a key saved in CursBreaker.
 
-Keys are stored locally on your own computer (with owner-only file permissions)
-and are sent only to the service you chose, when you transcribe — never to us
-or anyone else. Each service has its own slot, so a saved Gemini key survives
-switching to Claude and back. Remove one at any time with the **Clear** button,
-which clears only the service you're currently on. Prefer not to paste a key
-into the app at all? Set the environment variable from the table above before
-launching; it overrides anything saved in the app.
+> **Keep your key private.** Anyone who has it can use up your credit. Don't put it into
+> e-mails, chats or screenshots. If others have seen it, delete it on the service's page
+> and make a new one.
 
-### Does it cost money?
+### Signing in with a ChatGPT plan
 
-Yes — you pay the service directly for what you use, and CursBreaker adds
-nothing on top. Google offers a **free tier** you can start with (no credit
-card required, with daily limits); Anthropic and OpenAI are paid from the
-start, though new accounts often come with trial credit. A ChatGPT subscription
-such as Plus doesn't cover this: OpenAI bills it separately.
+If you pay for ChatGPT already, press **Continue with ChatGPT** and sign in. You need no
+key, and there is nothing more to pay. A few things to know:
 
-CursBreaker helps you stay in control: it shows an **estimated cost before
-every run** and the **actual token usage afterward**, and the model dropdown
-lists each model's published price.
+- Every page counts toward the limits of your plan, which you share with everything else
+  you do in ChatGPT. When they are reached, CursBreaker waits, and goes on later.
+- OpenAI names Go, Plus, Pro and Business as the plans for this, and calls it a preview,
+  so it may change.
+- In an organization with a Business plan, an administrator may have to allow it first.
+- CursBreaker never sees your password or your conversations. To end the connection, sign
+  out in CursBreaker, or remove it in the settings of ChatGPT.
 
-One caveat worth knowing: **ChatGPT can't price the page images in advance.**
-Gemini and Claude both expose a free token-counting endpoint, so their
-pre-flight estimate measures the real input cost of your pages before anything
-runs. ChatGPT has no equivalent, so its estimate covers the output side only and
-is shown as a minimum ("at least …"), with the shortfall spelled out — the
-image half, usually the larger one, is missing rather than zero. The **actual**
-cost reported after a run is complete for every provider, because the response
-tells us the real input tokens.
+Anthropic and Google don't offer this to programs like CursBreaker.
 
-Published rates change, so every in-app figure is an estimate, not a guarantee.
-Rates live in `src/cursbreaker/pricing.py`; edit the numbers and bump
-`PRICES_AS_OF` to refresh them. Where a rate is introductory and its expiry is
-already published — Gemini 3.8 Flash doubles on 2027-01-01 — the catalog holds
-both prices and quotes whichever is in force that day, so estimates stay right
-across the change with nothing to remember.
-Current rates: [Gemini](https://ai.google.dev/gemini-api/docs/pricing) ·
-[Claude](https://claude.com/pricing#api) ·
-[ChatGPT](https://openai.com/api/pricing/).
+### What does it cost?
 
-> **Keep your key private.** Treat it like a password: anyone who has it can run
-> up usage on your account. Don't paste it into emails, chats, or screenshots.
-> If a key is ever exposed, delete it in that service's console and create a
-> new one.
+CursBreaker is free and adds nothing to what a service charges. Unless you choose
+otherwise, each service reads with the model that gives the best value:
+
+| Service | Model | 100 letter pages |
+|---|---|---|
+| Google Gemini | Gemini 3.5 Flash-Lite | free with a free key, otherwise about $0.25 |
+| OpenAI ChatGPT | GPT-6.2 Sol | about $1.45 |
+| Anthropic Claude | Claude Sonnet 5.6 | about $1.80 |
+
+- **Before every batch** you see what it will cost, and afterwards what it did cost.
+- **The free key from Google** needs no credit card. Google doesn't publish the daily
+  limit; about 500 pages is what users report. If you reach it, CursBreaker waits and goes on
+  the next day. In return, Google may keep the pages and use them to improve its
+  products. It doesn't once you turn on billing. Think of this before you send letters that
+  aren't meant for the public.
+- **With a key, Claude and ChatGPT are paid in advance.** The least you can buy from
+  Anthropic is $5, enough for about 250 pages. Claude's Max and Team subscriptions come
+  with some credit for this; Pro doesn't.
+- **Prices change.** The ones in CursBreaker are from December 23, 2026, and are kept in
+  `src/cursbreaker/pricing.py`. Current prices:
+  [Gemini](https://ai.google.dev/gemini-api/docs/pricing) ·
+  [Claude](https://claude.com/pricing#api) ·
+  [ChatGPT](https://openai.com/api/pricing/).
 
 ## Using it
 
-1. **Settings** — choose your AI service, paste that service's API key, pick a
-   model, and choose a mode.
-2. **Documents** — drag in (or browse for) TIFF / JPEG / PNG / GIF / PDF files.
-   Bulk import and multi-page PDFs are supported.
-3. **Transcribe** — watch progress, then download a per-file searchable `.pdf`,
-   `.txt`, `.hocr`, and `.alto.xml`, or everything as a `.zip`.
-4. **Check & correct** — if you want to, go through the text line by line next to
-   the scan. The downloads then have your corrections.
+1. **Choose how your pages are read.** You do this once.
+2. **Add your scans:** TIFF, JPEG, PNG, GIF or PDF files, or a whole folder.
+3. **Transcribe.** You see what it will cost first.
+
+**Your files are saved as they are finished**, in the folder `CursBreaker` inside your
+Documents. Every batch gets a folder of its own there. **Open the folder** takes you to it.
+
+**Nothing is lost when something goes wrong.** Every page is kept as soon as it has been
+read. If the internet fails, a daily limit is reached or your credit runs out, CursBreaker
+says so, waits, and goes on where it stopped. You can also stop yourself, close
+CursBreaker, and carry on another day. Pages that have been read aren't paid for again.
+
+**On a slow connection** it helps that CursBreaker sends each page only once, as a picture
+of 1 to 1½ MB, however large your scan is.
+
+**Your earlier work** lists up to ten finished batches, so that you can go on correcting
+them. Older ones are taken off this list, but your files stay in the folder.
 
 ### Checking and correcting
 
@@ -201,16 +215,25 @@ scan for every line with its text below it.
   the margin, draw a tall box around it and press **Turn writing** until it is upright.
 - Everything can be done with the keyboard alone.
 
-There is no save button: corrections are kept as you type, and every download from
-then on has them. If CursBreaker is closed or crashes before you have downloaded
-them, they come back the next time you start it. To keep them for good, download
-the files.
+There is no save button: corrections are saved as you type, and the files in your folder
+are brought up to date.
 
-**Correcting files from earlier.** Under Documents, **Correct finished files…**
-opens a scan together with its `.hocr` file (same name, different ending). You can
-also drop the two onto the page. It needs no AI service, so it is free, and it
-works for files from earlier versions of CursBreaker, whose words are then placed
-properly as well, and for hOCR files from other programs.
+**A page that was read badly** can be done over, with **Read it again** below the scan:
+
+- **Read it again** uses a stronger model for this one page, and says first what that
+  costs, usually a few cents. You can go on with other pages meanwhile.
+- **Type or paste the text** yourself. Start a new line wherever one starts on the page.
+  CursBreaker then finds the place of every word.
+- **Have a chat read the page for you.** If you use ChatGPT, Gemini or Claude in your
+  browser, CursBreaker gives you the picture and the request to put into the chat, and
+  you paste the answer. That takes no key.
+
+The text from before is kept, and you can switch back to it.
+
+**Correcting files from long ago or from another computer.** Under **Your earlier work**,
+**Open finished files…** opens a scan together with its `.hocr` file. It needs no AI
+service, so it is free. It also works for files from earlier versions of CursBreaker,
+whose words are then placed properly as well, and for hOCR files from other programs.
 
 ### Letters written on both ways
 
@@ -226,45 +249,45 @@ There is nothing to set, but a few things to know:
   after a blank line. On the correction screen every line is shown upright.
 - **It costs about twice as much** as an ordinary page, and the estimate before a run
   doesn't include that.
-- **Use your service's flagship model for these letters.** In a test, one read 55 of the
-  58 words written across correctly. A small, cheap model read 42, and made up words
-  where it couldn't.
+- **Use a stronger model for these letters:** choose it in **Advanced settings**, or use
+  **Read it again** on the page. In a test, a flagship model read 55 of the 58 words
+  written across correctly. A small, cheap one read 42, and made up words where it
+  couldn't.
 - **Look them over** with **Check & correct**. A short or faint note in the margin can
   go unnoticed.
 
-### Content type (you choose per batch)
+### Advanced settings
 
-| Content type | What it does | When to use |
-|---|---|---|
-| **Handwriting** (default) | The AI service transcribes the whole page — printed text included — and its transcription is always the authoritative text. Optionally, **Tesseract refines word *positions***: it gives printed words tighter boxes where its reading agrees with the model's, without ever changing the wording. It makes no difference to handwriting. | Any page with handwriting, including mixed printed + handwritten (typeset letterhead + handwritten body, printed headers + handwritten entries). |
-| **Printed only** | Tesseract reads the whole page on your own computer, column by column where it is set in columns. **No API call** (no cost). | Fully typeset documents: newspapers, books, typed letters. |
+You don't have to change anything here. For larger collections, or if your organization
+has a budget for it, **Advanced settings** offers more choice. A change counts from the
+next batch on, and one button puts everything back as recommended.
 
-### Two modes for handwriting (Two-pass / One-pass)
+- **Model.** Each service has several, from very cheap to very strong, each with its price
+  for 100 letter pages (from 7 cents to about $7). A stronger one is worth it for
+  difficult hands. For clear writing it often makes no difference, so try a few pages first.
+- **How often it reads each page.** Once is recommended. Twice, first for the text and
+  then for the place of every line, costs about twice as much; in our tests only the
+  smallest models read better that way ([measurements](benchmark/README.md#once-or-twice)).
+- **How long it thinks, how closely it looks,** the size of the picture that is sent,
+  the resolution of PDF pages, and whether photos are turned upright and faint scans made
+  easier to read.
+- **Print:** the languages to read, and whether to look for printed words on handwritten
+  pages too, to mark their places more exactly.
+- **Finished files:** which kinds to make, the folder for them, and the language of the
+  documents, which screen readers need to pronounce the text.
 
-| Mode | What it does | Trade-off |
-|------|--------------|-----------|
-| **Two-pass** (default) | One call for the most accurate transcription, a second for line boxes; the accurate text is aligned onto the boxes. Lines that only the second call found can be added while correcting. | Best accuracy, ~2× API cost/time. |
-| **One-pass** | A single structured call returns text + line boxes together. | ~½ the cost and latency; transcription may be slightly less accurate. |
+Two more settings are environment variables: `CURSBREAKER_RESULTS_DIR` is the folder for
+finished files if none has been chosen, and `CURSBREAKER_WORK_DIR` is where CursBreaker
+keeps its own copy of batches in progress.
 
-### Accuracy settings (defaults)
+## Accessibility
 
-- **Model:** each service starts on its flagship — `gemini-3.1-pro-preview`,
-  `claude-opus-5`, `gpt-6-astra` — picked from a short curated dropdown
-  (Gemini 3.1 Pro · 3.8 Flash; Claude Opus 5 · Sonnet 5 ·
-  Haiku 4.5; GPT-6 Astra · GPT-5.6 Sol · Terra · Luna), with each model's
-  published price shown and used to estimate cost automatically. The flagship
-  is the default because it reads difficult hands best; for bulk work on
-  legible material the lighter models cost a fraction as much, and the
-  dropdown shows exactly how much.
-- **Temperature:** `0.3`
-- **Thinking budget:** `128` tokens — Humphries' finding is that extra
-  reasoning *hurts* handwriting accuracy, so the default is deliberately
-  minimal. The Advanced panel also exposes a coarser "thinking level"
-  (`low` / `medium` / `high`); when that's set it overrides the budget. Claude
-  takes no token budget, so the same setting maps onto its reasoning *effort*
-  and defaults to `low` for the same reason.
-- **Media resolution:** `high`
-- **Preprocessing:** gentle orientation/denoise/brightness (toggleable).
+CursBreaker is meant to be usable by everyone: with the keyboard alone, with a screen
+reader, with text enlarged up to four times, with high contrast, in light or dark. The
+files it makes are, too: the PDF is tagged for screen readers, and there is a web page of
+every text for reading. [`docs/accessibility.md`](docs/accessibility.md) says what has
+been checked, how, and what hasn't. If something doesn't work for you, please
+[report it](https://github.com/oconnorv/cursbreaker/issues).
 
 ## Using the coordinate output (hOCR / ALTO)
 
@@ -296,27 +319,32 @@ The files also say which lines a person has checked:
 - **Word positions are good, not perfect.** Expect about 2 words in 100 to be in the
   wrong place, and about 10 in letters written on both ways. **Redraw box** on the
   correction screen puts a whole line right.
-- **Model names change.** If a default model is unavailable to your key, pick a
-  current one from the dropdown. (On ChatGPT, a rejected model id comes back
-  with the list of models your key can actually see. On Gemini, a retired
-  model falls back to another catalogued one so a long batch survives — and
-  the cost is then reported at the price of the model that actually ran.)
+- **Model names change.** When a service retires a model, CursBreaker goes on with its
+  successor if it knows one, and otherwise says which setting to change.
+- **The best-value models are chosen by price and by published tests.** No test of Gemini
+  3.5 Flash-Lite with old handwriting was available, so try a few pages of your own first.
 - **Known failure modes** (from the underlying model): text squeezed between lines
   transcribes poorly; very dense or multi-column pages may drop or merge lines.
 - **Very full pages** (a whole newspaper page, say) may not fit in one answer of the
-  AI service. The activity log then says that the end may be missing, and the
+  AI service. CursBreaker then says that the end may be missing, and the
   correction screen marks where it stopped. Cropping the page into parts helps, and
-  for print, **Printed only** has no such limit.
+  for print, **This computer reads them** has no such limit.
 - **Files with the same name** in one batch are numbered: `letter.pdf`,
   `letter_2.pdf`, `letter_3.pdf`.
 - **Correcting PDFs that already had text.** If another program made a PDF
   searchable, its text stays in there next to the corrected one. Choose the scan
   itself instead of such a PDF. And hOCR files from earlier versions don't record
   where paragraphs begin, so a `.txt` made from one has no blank lines.
-- **Privacy:** your images and key are sent to whichever AI service you select,
-  when you transcribe. Nothing is sent anywhere else, and switching service
-  changes who receives them — worth checking against your institution's policy
-  before a run.
+- **Privacy:** your pages are sent to the AI service you choose, when you transcribe, and
+  nowhere else. What it may do with them depends on the service and on whether you pay
+  (see [What does it cost?](#what-does-it-cost)), so check it against your institution's
+  policy. If your own computer reads them or you
+  type the text yourself, nothing is sent at all.
+- **Text you type or paste needs the line breaks of the page.** From them, CursBreaker
+  finds the place of about 98 in 100 words. A text without any can't be placed.
+- **PDF/UA:** the PDFs are tagged, but CursBreaker doesn't label them as PDF/UA, because
+  that takes a person's judgment, for example on headings and tables. A valid PDF/A-2b
+  file stays valid.
 - **Services differ in how well they place lines**, but it matters little, because
   their boxes are only a hint. It is still wise to look at a sample page with
   **Check & correct** before a large batch.

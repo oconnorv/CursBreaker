@@ -64,6 +64,7 @@ def page_view(page: PageResult) -> dict:
     return {
         "width": page.width,
         "height": page.height,
+        "problem": page.problem,
         "lines": [
             {
                 "id": line.id,
@@ -110,5 +111,7 @@ def apply_edits(page: PageResult, image: Image.Image, edits: list[LineEdit]) -> 
             turned_image, alike, [i for i, line in enumerate(alike) if line.id in changed]
         )
     edited = page.model_copy(update={"lines": lines})
+    if lines:
+        edited.problem = ""  # whatever kept it from being read, it has text now
     edited.plain_text = edited.text_from_lines()
     return edited

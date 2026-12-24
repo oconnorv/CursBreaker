@@ -251,7 +251,7 @@ def _build_page(body, page: PageResult, pi: int, *, language: str) -> None:
         **{
             "class": "ocr_page",
             "id": f"page_{pi}",
-            "title": f'image "{page.image_name}"; bbox 0 0 {page.width} {page.height}; ppageno {pi - 1}',
+            "title": f'image "{page.source or page.image_name}"; bbox 0 0 {page.width} {page.height}; ppageno {pi - 1}',
         },
     )
     par_number = line_number = 0

@@ -162,11 +162,15 @@ class TranscribedLine(BaseModel):
 class PageResult(BaseModel):
     """Everything needed to write every output for one page image."""
 
-    image_name: str
+    image_name: str  # the copy of the page that is kept beside its lines
+    source: str = ""  # the person's own file that the page is from
     width: int
     height: int
     lines: list[TranscribedLine]
     plain_text: str
+    read_by: str = ""  # the model that read it; empty if no AI service did
+    version: int = 1  # which text of this page it is, if it was read or typed again
+    problem: str = ""  # why it couldn't be read, for the person at the screen
 
     def resized(self, width: int, height: int) -> PageResult:
         """A copy with every position in pixels of an image of this size."""
@@ -232,7 +236,7 @@ class TokenUsage(BaseModel):
     the same two quantities under ``input_tokens`` / ``output_tokens``):
 
     * **input** -- ``prompt_token_count``; dominated by the page *image*, whose
-      token count grows with media resolution (the high/medium/low tiling).
+      token count depends on how closely the service looks at it.
     * **output** -- ``candidates_token_count`` (the transcription text) plus
       ``thoughts_token_count`` (reasoning), both billed at the output rate. We
       keep ``thinking`` as a *separate* field (it is part of the billed output)

@@ -1,22 +1,9 @@
-"""Anthropic Claude transcription provider.
+"""Anthropic Claude, through the official ``anthropic`` SDK.
 
-Implements the same ``TranscriptionProvider`` contract as ``GeminiProvider``
-(see ``gemini_client``), so the pipeline, hOCR/ALTO export and server can't
-tell which service produced a page.
-
-Three Claude specifics shape this file:
-
-* **Structured output wants an object.** Claude takes a schema for an object, not
-  for a bare list, so the box-producing calls ask for ``LineBoxes``
-  (``{"lines": [...]}``) and unwrap it.
-* **Reasoning is controlled by effort, not a token budget.** ``budget_tokens``
-  is rejected outright by current Claude models; ``output_config.effort`` is the
-  equivalent lever. The app's "thinking level" maps onto it directly, and the
-  default stays deliberately low -- extra reasoning was found to *hurt*
-  handwriting accuracy, which is the same reason the Gemini path ships a tiny
-  thinking budget.
-* **Input tokens are countable for free.** ``messages.count_tokens`` prices the
-  page image before a run, so the pre-flight estimate is as real as Gemini's.
+What it is asked and what happens with the answer is in ``providers``; this only
+knows how to send a request. Reasoning is governed by ``output_config.effort``. It
+stays low unless the person asks for more: extra reasoning was found to make
+handwriting worse, and it is billed.
 """
 
 from __future__ import annotations
@@ -24,223 +11,62 @@ from __future__ import annotations
 import base64
 
 from .config import Settings
-from .models import LineBox, TokenUsage
-from .prompts import (
-    PROMPT_DETECT,
-    PROMPT_LINES_ENVELOPE,
-    PROMPT_ONE_PASS,
-    PROMPT_TRANSCRIBE,
-)
-from .providers import (
-    METADATA_TIMEOUT_S,
-    REQUEST_TIMEOUT_S,
-    call_with_retries,
-    is_transient,
-    line_boxes_schema,
-    lines_from_json_text,
-    transient_message,
-)
+from .providers import REQUEST_TIMEOUT_S, Answer, Transcriber, line_boxes_schema
 
-# Shown when the live model list can't be reached. Kept to models this app can
-# actually use: current, vision-capable, and priced in ``pricing.CATALOG``.
-SUGGESTED_MODELS = [
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-haiku-4-5",
-]
 
-DEFAULT_MODEL = "claude-opus-5"
+def _connect(key: str, timeout: float):
+    import anthropic  # imported lazily so the app loads without the SDK
 
-# Claude reads images as base64 blocks; these are the media types the app's
-# rendering step can produce.
-_MEDIA_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+    # No attempts by the SDK itself: the pipeline decides when to try again.
+    return anthropic.Anthropic(api_key=key, timeout=timeout, max_retries=0)
 
 
 def probe_key(key: str) -> None:
     """One models-list request to verify a key. Metadata only -- it spends no
-    generation tokens. Returns on success, raises on failure. Isolated so tests
-    can stub it without the SDK or a network."""
-    import anthropic
-
-    client = anthropic.Anthropic(api_key=key, timeout=30.0, max_retries=0)
-    for _ in client.models.list():
+    generation tokens. Returns on success, raises on failure."""
+    for _ in _connect(key, 30.0).models.list():
         return  # a single item proves the key authenticated
-    return       # an empty list still means auth succeeded
 
 
-class AnthropicProvider:
+class Client(Transcriber):
+    id = "anthropic"
+
     def __init__(self, settings: Settings):
-        import anthropic  # imported lazily so the app loads without the SDK
+        super().__init__(settings)
+        self.client = _connect(settings.resolved_api_key(self.id), REQUEST_TIMEOUT_S)
 
-        api_key = settings.resolved_api_key("anthropic")
-        if not api_key:
-            raise RuntimeError(
-                "No Anthropic API key set. Add one in Settings or set the "
-                "ANTHROPIC_API_KEY environment variable."
-            )
-        self.settings = settings
-        self._anthropic = anthropic
-        # A generous timeout so one slow (large, dense) image isn't cut off, and
-        # no SDK-level retries: ``call_with_retries`` owns retry policy so the
-        # two layers can't multiply into a very long stall.
-        self.client = anthropic.Anthropic(
-            api_key=api_key, timeout=REQUEST_TIMEOUT_S, max_retries=0
+    def _send(self, model, prompt, image, mime, *, lines, plain) -> Answer:
+        output_config: dict = {}
+        if not plain:
+            output_config["effort"] = self.settings.thinking_level or "low"
+        if lines:
+            output_config["format"] = {"type": "json_schema", "schema": line_boxes_schema()}
+        resp = self.client.messages.create(
+            model=model,
+            max_tokens=self.settings.max_output_tokens,
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": mime,
+                    "data": base64.standard_b64encode(image).decode("ascii"),
+                }},
+                {"type": "text", "text": prompt},
+            ]}],
+            **({"output_config": output_config} if output_config else {}),
         )
-        self.usage = TokenUsage()
-        self.stopped_early = False
-
-    # -- public API ---------------------------------------------------------
-
-    def transcribe_text(
-        self, image_png: bytes, mime: str = "image/png", note: str = ""
-    ) -> str:
-        resp = self._call(PROMPT_TRANSCRIBE + note, image_png, mime)
-        parts = [b.text for b in resp.content if getattr(b, "type", "") == "text"]
-        return "\n".join(parts).strip()
-
-    def detect_lines(
-        self, image_png: bytes, mime: str = "image/png", note: str = ""
-    ) -> list[LineBox]:
-        return self._lines(PROMPT_DETECT + note, image_png, mime)
-
-    def transcribe_with_boxes(
-        self, image_png: bytes, mime: str = "image/png", note: str = ""
-    ) -> list[LineBox]:
-        return self._lines(PROMPT_ONE_PASS + note, image_png, mime)
-
-    def list_models(self) -> list[str]:
-        try:
-            client = self.client.with_options(timeout=METADATA_TIMEOUT_S)
-            names = [
-                m.id for m in client.models.list()
-                if "claude" in (getattr(m, "id", "") or "")
-            ]
-        except Exception:
-            return list(SUGGESTED_MODELS)
-        return names or list(SUGGESTED_MODELS)
-
-    def count_input_tokens(
-        self, image_png: bytes, mime: str = "image/png"
-    ) -> int:
-        """Input tokens this page (image + transcription prompt) will cost, via
-        the free ``count_tokens`` endpoint -- no generation quota is spent, so a
-        pre-flight estimate costs nothing. Output tokens can't be known until
-        the text exists, so only the (usually dominant) image side is measured.
-        Returns 0 on any failure so an estimate never blocks the workflow."""
-        try:
-            resp = self.client.messages.count_tokens(
-                model=self._model(),
-                messages=[{
-                    "role": "user",
-                    "content": self._content(PROMPT_TRANSCRIBE, image_png, mime),
-                }],
-            )
-        except Exception:
-            return 0
-        return int(getattr(resp, "input_tokens", 0) or 0)
-
-    # -- internals ----------------------------------------------------------
-
-    def _model(self) -> str:
-        return self.settings.transcription_model or DEFAULT_MODEL
-
-    def _content(self, prompt: str, image_png: bytes, mime: str) -> list[dict]:
-        media_type = mime if mime in _MEDIA_TYPES else "image/png"
-        return [
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": media_type,
-                    "data": base64.standard_b64encode(image_png).decode("ascii"),
-                },
-            },
-            {"type": "text", "text": prompt},
-        ]
-
-    def _request_kwargs(self, prompt: str, image_png: bytes, mime: str) -> dict:
-        kwargs: dict = {
-            "model": self._model(),
-            "max_tokens": self.settings.max_output_tokens,
-            "messages": [{
-                "role": "user",
-                "content": self._content(prompt, image_png, mime),
-            }],
-        }
-        # Effort is Claude's reasoning dial. Default low: more reasoning makes
-        # handwriting transcription worse, not better (same finding that keeps
-        # the Gemini thinking budget at 128).
-        effort = (self.settings.thinking_level or "low").lower()
-        if effort in ("low", "medium", "high", "xhigh", "max"):
-            kwargs["output_config"] = {"effort": effort}
-        return kwargs
-
-    def _call(self, prompt: str, image_png: bytes, mime: str, schema: dict | None = None):
-        """One request, retried on transient failures. With ``schema``, Claude is
-        held to answering in that form."""
-        kwargs = self._request_kwargs(prompt, image_png, mime)
-        if schema:
-            kwargs.setdefault("output_config", {})["format"] = {
-                "type": "json_schema", "schema": schema,
-            }
-        try:
-            resp = call_with_retries(
-                lambda: self.client.messages.create(**kwargs), "Claude"
-            )
-        except Exception as exc:
-            if is_transient(exc):
-                raise RuntimeError(transient_message(exc, "Claude")) from exc
-            raise
-        self._tally(resp)
-        self.stopped_early = getattr(resp, "stop_reason", None) not in (None, "end_turn")
-        return resp
-
-    def _lines(self, prompt: str, image_png: bytes, mime: str) -> list[LineBox]:
-        """A box-producing call. The reply is read here instead of by the SDK's
-        ``messages.parse``, which raises when it was cut off at the output limit;
-        that would cost the user the page."""
-        resp = self._call(
-            prompt + PROMPT_LINES_ENVELOPE, image_png, mime, schema=line_boxes_schema()
-        )
-        return lines_from_json_text(_response_text(resp))
-
-    def _tally(self, resp) -> None:
-        """Record what this (successful) call billed. Failed attempts produced
-        no output and are not counted, so the total tracks real charges.
-
-        Claude reports reasoning inside ``output_tokens``; the app shows what
-        thinking cost as its own figure, so the reasoning share is split out
-        here rather than added on top -- the two must still sum to what Claude
-        billed."""
+        why = getattr(resp, "stop_reason", None) or "end_turn"
         usage = getattr(resp, "usage", None)
-        if usage is None:
-            self.usage.add()
-            return
-        output = int(getattr(usage, "output_tokens", 0) or 0)
-        reasoning = min(_thinking(getattr(usage, "output_tokens_details", None)), output)
-        self.usage.add(
+        # Thinking is part of ``output_tokens``. It is shown separately, so it is
+        # taken out here: together they must come to what is billed.
+        output = getattr(usage, "output_tokens", 0) or 0
+        details = getattr(usage, "output_tokens_details", None)
+        thinking = min(getattr(details, "thinking_tokens", 0) or 0, output)
+        return Answer(
+            text="\n".join(
+                b.text for b in resp.content or () if getattr(b, "type", "") == "text"
+            ),
             input=getattr(usage, "input_tokens", 0) or 0,
-            output=output - reasoning,
-            thinking=reasoning,
+            output=output - thinking,
+            thinking=thinking,
+            stopped_early=why != "end_turn",
+            declined="" if why in ("end_turn", "max_tokens") else why,
         )
-
-
-def _thinking(details) -> int:
-    if details is None:
-        return 0
-    for name in ("reasoning_tokens", "thinking_tokens"):
-        value = getattr(details, name, None)
-        if value:
-            try:
-                return int(value)
-            except (TypeError, ValueError):
-                return 0
-    return 0
-
-
-def _response_text(resp) -> str:
-    parts = [
-        b.text for b in getattr(resp, "content", []) or []
-        if getattr(b, "type", "") == "text"
-    ]
-    return "\n".join(parts).strip()

@@ -1,8 +1,7 @@
 "use strict";
 // The correction screen: the scan on one side and, on the other, every line's
-// piece of the scan directly above its text. Edits are saved as they are made;
-// the server puts them into the output files when those are next downloaded.
-// Uses $, api and escapeHtml from app.js.
+// piece of the scan directly above its text. Edits are saved as they are made.
+// They are put into the finished files when the screen is closed.
 
 let review = null;    // what is open: the file, which of its pages, and that page's lines
 let current = null;   // the line being worked on
@@ -10,6 +9,7 @@ let drawing = null;   // the box being drawn for a line, if any
 let unsaved = false;  // there are edits the server doesn't have yet
 let saving = null;    // the request sending them, if there is one
 let saveTimer = null;
+const asking = new Set();  // pages that are being read again, or get another text
 
 const rowOf = (line) => $("review-lines").querySelector(`[data-id="${line.id}"]`);
 const fieldOf = (line) => rowOf(line).querySelector(".line-text");
@@ -31,9 +31,10 @@ function tell(message) {
 
 // ---- opening, turning pages, closing ------------------------------------ //
 
-// `file` is one of a job's results. Its page counts are kept up to date here, and
-// `onClose` is called so that the list of results can show them.
-async function openReview(file, onClose) {
+// `file` is one of a job's results. Its page counts are kept up to date here.
+// `onClose` is called when everything is saved and the screen is closed, and with
+// `true` if something still came in after that. `typing`: the person types the text.
+async function openReview(file, onClose, typing = false) {
   review = { file, onClose, index: 0, lines: [], zoom: 1 };
   $("review-title").textContent = file.source_name;
   $("review-turn").hidden = file.pages.length < 2;
@@ -42,50 +43,73 @@ async function openReview(file, onClose) {
   $("review-lines").replaceChildren();
   $("review-sheet").replaceChildren();
   tell("");
+  showWholePage(false);
   $("review").showModal();
-  // Carry on where checking stopped.
-  await showPage(Math.max(0, file.pages.findIndex((p) => p.checked < p.lines)));
+  // Carry on where typing or checking stopped.
+  const empty = typing ? file.pages.findIndex((p) => !p.lines) : -1;
+  await showPage(empty >= 0 ? empty : Math.max(0, file.pages.findIndex((p) => p.checked < p.lines)));
 }
 
 async function showPage(index) {
   stopDrawing(false);
   let page = null;
-  if (await save()) {  // if not, the status says why, and this page stays
+  if (await settled()) {  // if not, the status says why, and this page stays
     try { page = await api("GET", review.file.pages[index].url); }
     catch (e) { tell("That page can't be opened. " + e.message); }
   }
   if (page) {
-    Object.assign(review, page, { index });
-    current = null;
-    $("review-sheet").setAttribute("viewBox", `0 0 ${page.width} ${page.height}`);
-    $("review-sheet").innerHTML = `${scan()}<g id="review-boxes"></g>`;
-    $("review-lines").replaceChildren(...page.lines.map(lineRow));
-    numberLines();
-    drawBoxes();
-    const next = page.lines.find((l) => !l.checked) || page.lines[0];
-    if (next) goTo(next); else $("review-add").focus();
+    review.index = index;
+    showText(page);
   }
   showProgress();
 }
 
+// Show what the server has of the page: its lines, or where to type them if it has none.
+function showText(page) {
+  Object.assign(review, page);
+  current = null;
+  $("review-sheet").setAttribute("viewBox", `0 0 ${page.width} ${page.height}`);
+  $("review-sheet").innerHTML = `${scan()}<g id="review-boxes"></g>`;
+  $("review-lines").replaceChildren(...page.lines.map(lineRow));
+  numberLines();
+  drawBoxes();
+  $("review-problem").textContent = page.problem && `This page couldn't be read. ${page.problem}`;
+  $("review-other").hidden = !page.other;
+  $("review-other-note").textContent = page.other === "earlier"
+    ? "This is the new text of this page. The earlier one is kept, with your corrections."
+    : "This is the earlier text of this page. The newer one is kept, too.";
+  $("review-switch-text").textContent = page.other === "earlier" ? "Go back to the earlier text" : "Go to the newer text";
+  $("again").open = false;
+  $("again-title").textContent = page.lines.length ? "This page came out badly?" : "Have an AI service read it";
+  $("review-lines").inert = asking.has(pageUrl());
+  $("own-text-field").value = kept(TYPED + pageUrl());
+  typeText(!page.lines.length || notOnPage());
+  const next = page.lines.find((l) => !l.checked) || page.lines[0];
+  if ($("own-text").hidden) goTo(next); else $("own-text-field").focus();
+}
+
 async function closeReview() {
-  if (!(await save()) && !confirm(
+  if (!(await settled()) && !confirm(
     $("review-status").textContent + "\n\nClose anyway and lose the changes that aren't saved?"
   )) return;
   unsaved = false;
   $("review").close();
 }
 
-function showProgress() {
-  const { file, index, lines } = review;
-  const page = file.pages[index];
+function countPage(page, lines) {
   page.lines = written(lines).length;
   page.checked = written(lines).filter((l) => l.checked).length;
   page.doubts = written(lines).filter((l) => l.doubt && !l.checked).length;
+  return page;
+}
+
+function showProgress() {
+  const { file, index, lines } = review;
+  const page = countPage(file.pages[index], lines);
   $("review-progress").textContent = `${page.checked} of ${page.lines} lines checked`;
   file.pages.forEach((p, i) => {
     $("review-page").options[i].textContent = `Page ${i + 1} of ${file.pages.length}: `
-      + `${p.checked} of ${p.lines} checked` + (p.doubts ? `, ${p.doubts} to look at` : "");
+      + (p.lines ? `${p.checked} of ${p.lines} checked` : "no text yet") + (p.doubts ? `, ${p.doubts} to look at` : "");
   });
   $("review-page").selectedIndex = index;
   $("review-prev").disabled = index === 0;
@@ -104,7 +128,6 @@ function edited(line, checked = true) {
   line.checked = checked;
   rowOf(line).querySelector(".line-checked input").checked = checked;
   rowOf(line).classList.toggle("doubtful", Boolean(line.doubt) && !checked);
-  review.file.undownloaded = true;
   unsaved = true;
   $("review-saving").hidden = false;
   $("review-status").textContent = "";
@@ -127,13 +150,11 @@ async function send() {
     const page = pageAsEdited();
     unsaved = false;
     try {
-      update(await api("PUT", review.file.pages[review.index].url, page), page.lines);
+      update(await api("PUT", pageUrl(), page), page.lines);
     } catch (e) {
       unsaved = true;
       saveTimer = setTimeout(save, 5000);
-      // fetch reports an unreachable server as a TypeError.
-      tell((e instanceof TypeError ? "Not saved: CursBreaker isn't answering." : e.message)
-        + " Trying again every few seconds.");
+      tell(`${e instanceof TypeError ? "Not saved. " : ""}${why(e)} It is tried again every few seconds.`);
       return false;
     }
     if (!unsaved) tell("Saved");
@@ -155,9 +176,133 @@ function update(page, sent) {
   drawBoxes();
 }
 
+// ---- another text for the whole page ------------------------------------- //
+
+// What is typed into the field for the whole page is kept in this browser until it is on
+// the page: the power may go. (It is only put on the page as a whole.)
+const TYPED = "cb.typed:";  // and the address of the page
+const linesIn = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
+const textNow = () => written(review.lines).map((l) => l.text).join("\n");
+const notOnPage = () => {
+  const text = linesIn($("own-text-field").value);
+  return Boolean(text) && text !== linesIn(textNow());
+};
+const hasTyped = () => $("review").open && !$("own-text").hidden && notOnPage();
+
+// Before the person leaves the page: save its lines, and put text on it that was typed
+// for it, whether or not they have pressed the button. Resolves to whether that worked.
+const settled = async () => (await save()) && (!hasTyped() || putTextOnPage());
+
+// Show the field to type or paste the text of the page in, instead of its lines.
+function typeText(typing) {
+  $("own-text").hidden = !typing;
+  $("own-text-cancel").hidden = $("own-text-now").hidden = !review.lines.length;
+  $("review-help").hidden = typing;
+  $("review-lines").hidden = $("review-add").hidden = typing;
+  $("again-type-note").hidden = $("again-type").hidden = typing;
+  $("own-text-problem").textContent = "";
+  $("own-text-picture").href = `${pageUrl()}/image`;
+  $("own-text-picture").download = `${review.file.pages[review.index].name.replace(/\.\w+$/, "")}.jpg`;
+}
+
+// What it takes to have the page read again: asked for once someone looks there.
+async function aboutReadingAgain() {
+  if (!$("again").open) return;
+  const at = review.index;
+  $("again-note").textContent = "";
+  $("again-read").hidden = true;
+  let e;
+  try { e = await api("GET", `${pageUrl()}/again`); }
+  catch (error) { $("again-note").textContent = why(error); return; }
+  if (at !== review.index) return;
+  $("again-read").hidden = !e.ready;
+  $("again-note").textContent = !e.ready
+    ? `${e.provider_label} can read it, but isn't set up yet. See step 1 on the start page.`
+    : `${e.provider_label} can read it${e.again ? " again" : ""}${e.stronger ? ", with a stronger model" : ""}. `
+      + priceOfOne(e)
+      + (review.lines.length ? " The text you have now is kept, too." : "");
+}
+
+function priceOfOne(e) {
+  if (e.on_plan) return "It counts toward the limits of your ChatGPT plan.";
+  if (e.cost_low === null) return "CursBreaker doesn't know what that costs.";
+  const sum = e.cost_high === null ? `${money(e.cost_low)} or more` : about(moneyRange(e.cost_low, e.cost_high));
+  if (e.free_possible) return `That is free with a free ${e.company} key. Otherwise it costs ${sum}.`;
+  return `That costs ${sum}` + (e.or_free ? `, or nothing with a free ${e.company} key: then a smaller model reads it.` : ".");
+}
+
+// Have the server give this page another text, and show it. That can take a while, and
+// the person may go on to another page meanwhile, or close the screen. Resolves to
+// whether it worked.
+async function anotherText(what, button, waiting, done) {
+  const url = pageUrl(), { index, file, onClose } = review;
+  if (asking.has(url)) { tell("This page is still being read."); return false; }
+  asking.add(url);
+  let page = null, problem = "";
+  try {
+    if (!(await save())) return false;
+    tell(waiting);
+    $("review-lines").inert = true;
+    page = await what(url);
+  } catch (e) { problem = why(e); }
+  finally {
+    asking.delete(url);
+    $("review-lines").inert = asking.has(pageUrl());
+  }
+  const which = file.pages.length > 1 ? `Page ${index + 1}` : "The page";
+  if (!$("review").open) onClose(true);
+  else if (pageUrl() === url) {
+    if (page) showText(page);
+    showProgress();
+    tell(page ? done(page, which) : problem);
+    if (!page) button.focus();
+  } else {
+    const known = review.file.pages.find((p) => p.url === url);
+    if (page && known) countPage(known, page.lines);
+    showProgress();
+    tell(page ? done(page, which) : `${which}: ${problem}`);
+  }
+  return Boolean(page);
+}
+
+const readAgain = () => anotherText(
+  (url) => api("POST", `${url}/again`), $("again-read"),
+  "Reading this page. That can take a minute or two…",
+  (page, which) => `${which} has been read.`);
+
+async function putTextOnPage() {
+  const text = $("own-text-field").value;
+  if (!text.trim()) {
+    $("own-text-problem").textContent = "Type or paste the text of this page first.";
+    $("own-text-field").focus();
+    return false;
+  }
+  return anotherText(
+    async (url) => {
+      const page = await api("PUT", `${url}/text`, { text });
+      keep(TYPED + url, "");
+      return page;
+    }, $("own-text-save"), "Finding the place of every word…",
+    ({ lines }, which) => (lines.filter((l) => l.doubt === "position").length * 2 > lines.length
+      ? `The place of most lines on ${which.toLowerCase()} couldn't be found. Does your text have a line for each line on the page?`
+      : `The text is on ${which.toLowerCase()}: ${count(lines.length, "line")}.`));
+}
+
+const switchText = () => anotherText(
+  (url) => api("POST", `${url}/other`), $("review-switch-text"), "",
+  (page) => (page.other === "newer" ? "This is the earlier text." : "This is the newer text."));
+
+async function copyQuestion() {
+  try {
+    await navigator.clipboard.writeText((await api("GET", "/api/question")).text);
+    tell("Copied. Now paste it into the chat.");
+  } catch (e) { tell(`It couldn't be copied. ${why(e)}`); }
+}
+
 // ---- the list of lines --------------------------------------------------- //
 
-const scan = () => `<image href="${review.file.pages[review.index].url}/image"
+const pageUrl = () => review.file.pages[review.index].url;
+const scan = () => `<image href="${pageUrl()}/image"
   width="${review.width}" height="${review.height}" />`;
 
 function lineRow(line) {
@@ -179,15 +324,15 @@ function lineRow(line) {
       </div>
       <div class="line-tools" role="group">
         <b class="line-number"></b>
-        <button type="button" class="btn small" data-do="draw">Redraw box</button>
-        <button type="button" class="btn small" data-do="turn">Turn writing</button>
-        <button type="button" class="btn small" data-do="add">Add line below</button>
-        <button type="button" class="btn small" data-do="remove">Remove line</button>
+        <button type="button" class="btn" data-do="draw">Redraw box</button>
+        <button type="button" class="btn" data-do="turn">Turn writing</button>
+        <button type="button" class="btn" data-do="add">Add line below</button>
+        <button type="button" class="btn" data-do="remove">Remove line</button>
       </div>
       <p class="line-note" id="note-${line.id}"></p>
     </div>
     <p class="line-removed" hidden>Line removed.
-      <button type="button" class="btn small" data-do="restore">Undo</button></p>`;
+      <button type="button" class="btn" data-do="restore">Undo</button></p>`;
   // Only for writing that may not be upright here. The software's own lines are.
   li.querySelector("[data-do=turn]").hidden = !line.guessed && x1 - x0 >= y1 - y0;
   li.querySelector(".line-text").value = line.text;
@@ -212,7 +357,7 @@ function showNote(line, row = rowOf(line)) {
   const note = row.querySelector(".line-note");
   note.innerHTML = (DOUBTS[line.doubt] || "") + (other
     ? ` Also read as: <span dir="auto">${other}</span>
-       <button type="button" class="btn small" data-do="use">Use this</button>` : "");
+       <button type="button" class="btn" data-do="use">Use this</button>` : "");
   note.hidden = !note.innerHTML;
 }
 
@@ -338,6 +483,12 @@ function addLine(after) {
 
 // ---- the scan ------------------------------------------------------------ //
 
+// Where there is only room for one of the two (see styles.css): the scan or its lines.
+function showWholePage(whole) {
+  $("review").classList.toggle("whole-page", whole);
+  $("review-switch").textContent = whole ? "Show the lines" : "Show the whole page";
+}
+
 // Whether a line runs another way than the current one. Where lines are written
 // across each other, those stay in the background.
 const isAcross = (line) => Boolean(current) && line.turned !== current.turned;
@@ -393,6 +544,7 @@ function pickFromScan(event) {
       removed === undefined && x >= x0 && x <= x1 && y >= y0 && y <= y1)
     .sort((a, b) => isAcross(a) - isAcross(b) || middle(a) - middle(b));
   if (!line) return;
+  showWholePage(false);
   goTo(line);
   pickWord(line, [x, y]);
 }
@@ -406,6 +558,7 @@ function startDrawing(line) {
   $("review-draw-help").hidden = false;
   $("review-sheet").classList.add("drawing");
   $("review-pane").setAttribute("role", "application");  // screen readers: pass the arrow keys on
+  showWholePage(true);
   $("review-pane").focus();
   drawBoxes();
 }
@@ -418,6 +571,7 @@ function stopDrawing(keep) {
   $("review-help").hidden = false;
   $("review-sheet").classList.remove("drawing");
   $("review-pane").setAttribute("role", "group");
+  showWholePage(false);
   if (keep) {
     line.box = box.map(Math.round);
     if (line.doubt === "position") line.doubt = "";
@@ -526,20 +680,43 @@ function wireReview() {
   $("review-prev").onclick = () => showPage(review.index - 1);
   $("review-next").onclick = () => showPage(review.index + 1);
   $("review-page").onchange = (e) => showPage(e.target.selectedIndex);
+  $("review-switch").onclick = () => {
+    showWholePage(!$("review").classList.contains("whole-page"));
+    centre();
+  };
   $("review-zoom-in").onclick = () => zoom(0.5);
   $("review-zoom-out").onclick = () => zoom(-0.5);
   $("review-add").onclick = () => addLine(review.lines[review.lines.length - 1]);
+  $("again").addEventListener("toggle", aboutReadingAgain);
+  $("again-read").onclick = readAgain;
+  $("again-type").onclick = () => { $("again").open = false; typeText(true); $("own-text-field").focus(); };
+  $("own-text-save").onclick = putTextOnPage;
+  $("own-text-cancel").onclick = () => {
+    keep(TYPED + pageUrl(), "");
+    typeText(false);
+    goTo(review.lines[0]);
+  };
+  $("own-text-field").addEventListener("input", (e) => keep(TYPED + pageUrl(), e.target.value));
+  $("own-text-now").onclick = () => {
+    const field = $("own-text-field");
+    field.value = textNow();
+    field.focus();
+    field.setSelectionRange(0, 0);
+    field.scrollTop = 0;
+  };
+  $("own-text-question").onclick = copyQuestion;
+  $("review-switch-text").onclick = switchText;
   $("review-close").onclick = closeReview;
   dialog.addEventListener("cancel", (e) => {  // Escape
     e.preventDefault();
     if (drawing) stopDrawing(false); else closeReview();
   });
-  dialog.addEventListener("close", () => { save(); review.onClose(); });
+  dialog.addEventListener("close", () => { save(); review.onClose(false); });
 
   // The tab is closing or reloading: warn, and if it goes ahead, send what's left.
-  window.addEventListener("beforeunload", (e) => { if (unsaved) e.preventDefault(); });
+  window.addEventListener("beforeunload", (e) => { if (unsaved || hasTyped()) e.preventDefault(); });
   window.addEventListener("pagehide", () => {
-    if (unsaved) fetch(review.file.pages[review.index].url, {
+    if (unsaved) fetch(pageUrl(), {
       method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
       body: JSON.stringify(pageAsEdited()),
     });

@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import cursbreaker
 from cursbreaker.hocr import split_line_into_words, word_boxes_sane
-from cursbreaker.ink import refit_words, settle_on_ink
+from cursbreaker.ink import guess_boxes, refit_words, settle_on_ink
 from cursbreaker.models import PixelBox, TranscribedLine
 
 FONT = Path(cursbreaker.__file__).parent / "fonts" / "DejaVuSans.ttf"
@@ -215,6 +215,9 @@ def test_tiny_images_are_harmless(size):
     line = TranscribedLine(text="a few words", box=PixelBox(x0=0, y0=0, x1=size[0], y1=size[1]))
     settle_on_ink(Image.new("L", size, 200), [line])
     assert settle_on_ink(Image.new("L", size, 200), []) == set()
+    for page in (Image.new("L", size, 200), Image.effect_noise(size, 90)):
+        guess_boxes(page, ["a few words"] * 7)
+        guess_boxes(page, ["a few words"])
 
 
 def test_estimated_line_is_found_and_reported():
@@ -224,6 +227,144 @@ def test_estimated_line_is_found_and_reported():
     lines[8].box = PixelBox(x0=420, y0=lines[8].box.y0 + 12, x1=780, y1=lines[8].box.y1 + 12)
     assert 8 in settle_on_ink(img, lines, estimated={8})
     assert on_target(lines[8:9], truth[8:9]) == 1.0
+
+
+# ---- text without any positions ---------------------------------------------
+def assert_found(img, texts, truth, *, pitch=PITCH, missing=()):
+    """A text that someone typed is put on the right rows, from end to end, and
+    then every word in its place. ``missing`` are lines the page doesn't have."""
+    boxes, nowhere = guess_boxes(img, texts)
+    assert nowhere == set(missing)
+    lines = [TranscribedLine(text=t, box=b) for t, b in zip(texts, boxes, strict=True)]
+    there = [line for i, line in enumerate(lines) if i not in missing]
+    for line, words in zip(there, truth, strict=True):
+        box, true = line.box, line_box(words)
+        assert 0 <= box.x0 < box.x1 <= img.width and 0 <= box.y0 < box.y1 <= img.height
+        assert (box.y0 + box.y1) / 2 == pytest.approx((true.y0 + true.y1) / 2, abs=0.25 * pitch), line.text
+        assert (box.x0, box.x1) == pytest.approx((true.x0, true.x1), abs=0.05 * img.width), line.text
+    assert settle_on_ink(img, there) == set(range(len(there)))
+    assert on_target(there, truth) >= 0.95
+
+
+def part_of_page(first, last, **how):
+    """A page with only these lines of the letter on it, each in its usual place."""
+    img, truth = draw([t if first <= i < last else "" for i, t in enumerate(LETTER)], **how)
+    return img, LETTER[first:last], truth[first:last]
+
+
+@pytest.mark.parametrize("first, last", [
+    (0, 16),    # a full page
+    (0, 6),     # the rest of the paper is empty
+    (9, 16),    # it begins halfway down
+    (5, 8),
+    (15, 16),   # one line, as on the back of a photograph
+])
+def test_typed_text_finds_its_place(first, last):
+    assert_found(*part_of_page(first, last))
+
+
+def test_typed_text_on_ruled_paper():
+    assert_found(*part_of_page(5, 11, ruled=True))
+
+
+@pytest.mark.parametrize("first, last", [(1, 12), (15, 16)])
+@pytest.mark.parametrize("inside", [0, 20])
+def test_typed_text_beside_the_dark_edge_of_a_scan(first, last, inside):
+    img, texts, truth = part_of_page(first, last)
+    d, rng = ImageDraw.Draw(img), random.Random(3)
+    for y in range(0, H, 11):       # ragged, or it would pass for a ruled line
+        d.rectangle((inside, y, inside + rng.randint(2, 11), y + rng.randint(4, 9)), fill=20)
+        d.rectangle((W - inside - rng.randint(4, 14), y, W - inside, y + rng.randint(4, 9)), fill=20)
+    assert_found(img, texts, truth)
+
+
+def test_typed_text_with_a_stain_beside_it():
+    img, texts, truth = part_of_page(15, 16)
+    ImageDraw.Draw(img).ellipse((790, 746, 802, 764), fill=60)
+    assert_found(img, texts, truth)
+
+
+def test_typed_text_on_speckled_paper():
+    img, texts, truth = part_of_page(5, 7)
+    d, rng = ImageDraw.Draw(img), random.Random(5)
+    for _ in range(300):
+        x, y = rng.randint(50, W - 50), rng.randint(0, H)
+        d.ellipse((x, y, x + 2, y + 2), fill=90)
+    boxes, nowhere = guess_boxes(img, texts)
+    assert nowhere == set()
+    for box, words in zip(boxes, truth, strict=True):
+        true = line_box(words)
+        assert (box.y0 + box.y1) / 2 == pytest.approx((true.y0 + true.y1) / 2, abs=0.3 * PITCH)
+
+
+@pytest.mark.parametrize("first, last", [(0, 16), (15, 16)])
+def test_typed_text_on_a_tilted_page(first, last):
+    img, texts, truth = part_of_page(first, last)
+    turn = 2.2
+    sin, cos = np.sin(np.radians(turn)), np.cos(np.radians(turn))
+
+    def tilted(box):
+        x, y = (box[0] + box[2] - W) / 2, (box[1] + box[3] - H) / 2
+        dx, dy = round(x * cos + y * sin - x), round(y * cos - x * sin - y)
+        return box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy
+
+    img = img.rotate(turn, fillcolor=228, resample=Image.BICUBIC)
+    # The middle of a tilted line is where the middle of the level one went.
+    boxes, _ = guess_boxes(img, texts)
+    for box, words in zip(boxes, truth, strict=True):
+        level = line_box(words)
+        true = tilted((level.x0, level.y0, level.x1, level.y1))
+        assert (box.y0 + box.y1) / 2 == pytest.approx((true[1] + true[3]) / 2, abs=0.2 * PITCH)
+    lines = [TranscribedLine(text=t, box=b) for t, b in zip(texts, boxes)]
+    settle_on_ink(img, lines)
+    assert on_target(lines, [[(w, tilted(box)) for w, box in words] for words in truth]) >= 0.95
+
+
+@pytest.mark.parametrize("first, last", [(0, 6), (6, 7)])
+def test_typed_text_that_fills_the_picture(first, last):
+    """An envelope, a caption cut out of an album page."""
+    img, texts, truth = part_of_page(first, last)
+    top, bottom = line_box(truth[0]).y0 - 12, line_box(truth[-1]).y1 + 12
+    img = img.crop((0, top, W, bottom)).resize((W * 3, (bottom - top) * 3))
+    assert_found(img, texts, [
+        [(w, (x0 * 3, (y0 - top) * 3, x1 * 3, (y1 - top) * 3)) for w, (x0, y0, x1, y1) in words]
+        for words in truth
+    ], pitch=3 * PITCH)
+
+
+def test_typed_account_with_a_short_line_after_every_long_one():
+    texts = []
+    for name, sum_ in (("Captain Hogg", "£ 12"), ("Captain Ashby", "£ 9"), ("Mister Dick", "£ 31"), ("Mister Boyd", "£ 7")):
+        texts += [f"Paid to {name} for the use of his waggon", sum_]
+    img, truth = draw(texts)
+    assert_found(img, texts, truth)
+
+
+def test_typed_text_may_leave_out_what_is_on_the_page():
+    img, truth = draw()
+    typed = [i for i in range(16) if i not in (0, 1, 8)]   # the heading, and the date
+    assert_found(img, [LETTER[i] for i in typed], [truth[i] for i in typed])
+
+
+def test_typed_text_may_say_more_than_the_page():
+    img, truth = draw()
+    remark = "(Copied by the secretary, who signs for it below)"
+    assert_found(img, [*LETTER[:8], remark, *LETTER[8:]], truth, missing=(8,))
+    # The paper is full, so there is no room at all for three lines more.
+    img, texts, truth = part_of_page(0, 6)
+    img = img.crop((0, 0, W, line_box(truth[-1]).y1 + 12))
+    assert_found(img, ["[Page 12]", *texts, "[Page 13]", remark], truth, missing=(0, 7, 8))
+
+
+def test_typed_hebrew_runs_from_the_right():
+    texts = ["שלום רב לך ידידי היקר מאוד", "קיבלתי את מכתבך אתמול בערב", "ואני שמח לשמוע", "שהכול בסדר אצלכם בבית", "להתראות בקרוב"]
+    img, truth = draw(texts, rtl=True)
+    assert_found(img, texts, truth)
+
+
+def test_a_page_without_writing_gives_no_place():
+    assert guess_boxes(Image.new("L", (W, H), 235), LETTER[:4]) is None
+    assert guess_boxes(draw()[0], []) is None
 
 
 # ---- after a person's correction --------------------------------------------

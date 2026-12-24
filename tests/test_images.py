@@ -1,15 +1,22 @@
-from PIL import Image, TiffImagePlugin, UnidentifiedImageError
+import io
 
 import pymupdf
+import pytest
+from PIL import Image, TiffImagePlugin, UnidentifiedImageError
 
 from cursbreaker.images import (
     count_content_pages,
     is_supported,
     iter_pages,
     load_output_images,
-    load_pages,
+    page_size,
+    page_stems,
     pdf_has_text_layer,
 )
+
+
+def load_pages(path, **options):
+    return list(iter_pages(path, **options))
 
 
 def _tiff_with_thumbnail(path):
@@ -30,29 +37,41 @@ def test_supported_extensions():
 
 
 def test_load_single_image_keeps_dimensions(png_path):
-    pages = load_pages(png_path)
-    assert len(pages) == 1
-    page = pages[0]
-    assert (page.orig_width, page.orig_height) == (800, 600)
-    # No resize by default => the image sent to the API matches the original.
-    assert (page.sent_width, page.sent_height) == (800, 600)
+    (page,) = load_pages(png_path)
+    assert page.image.size == (800, 600)
     assert page.output_stem == "sample"
-    assert page.to_png_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
-def test_resize_scales_sent_image_only(png_path):
-    pages = load_pages(png_path, max_dimension=400)
-    page = pages[0]
-    assert max(page.sent_width, page.sent_height) == 400
-    assert (page.orig_width, page.orig_height) == (800, 600)
+def _uploaded(page, **options):
+    data = page.for_upload(**options)
+    image = Image.open(io.BytesIO(data))
+    assert image.format == "JPEG"
+    return image, len(data)
+
+
+def test_a_smaller_copy_is_sent_and_the_page_itself_keeps_its_size(png_path):
+    (page,) = load_pages(png_path)
+    assert _uploaded(page)[0].size == (800, 600)
+    assert _uploaded(page, longest_side=2576)[0].size == (800, 600)  # never enlarged
+    assert _uploaded(page, longest_side=400)[0].size == (400, 300)
+    assert page.image.size == (800, 600)
+
+
+def test_a_page_too_large_for_the_services_is_sent_as_large_as_they_take_it(tmp_path):
+    p = tmp_path / "map.png"
+    # Noise is the worst that can happen to a JPEG.
+    noise = Image.effect_noise((1000, 700), 120).resize((10000, 7000), Image.NEAREST)
+    noise.convert("RGB").save(p, compress_level=1)
+    (page,) = load_pages(p, preprocess=False)
+    image, size = _uploaded(page)
+    assert max(image.size) <= 7900 and size <= 6_000_000
 
 
 def test_load_normal_tiff(tmp_path):
     p = tmp_path / "scan.tif"
     Image.new("RGB", (640, 480), "white").save(p)
-    pages = load_pages(p)
-    assert len(pages) == 1
-    assert (pages[0].orig_width, pages[0].orig_height) == (640, 480)
+    (page,) = load_pages(p)
+    assert page.image.size == (640, 480)
 
 
 def test_tiff_falls_back_to_fitz_when_pillow_cannot_decode(tmp_path, monkeypatch):
@@ -69,10 +88,10 @@ def test_tiff_falls_back_to_fitz_when_pillow_cannot_decode(tmp_path, monkeypatch
 
     monkeypatch.setattr("cursbreaker.images.Image.open", reject_tiff)
 
-    pages = load_pages(p, pdf_dpi=72)  # zoom=1.0 in the fitz fallback
-    assert len(pages) == 1
-    # Falling back through fitz should still give us a usable page image.
-    assert pages[0].sent_width > 0 and pages[0].sent_height > 0
+    # Falling back through fitz should still give us the page in its own pixels:
+    # that is what people will lay the positions over.
+    (page,) = load_pages(p)
+    assert page.image.size == (400, 300)
 
 
 def test_count_content_pages_skips_tiff_thumbnail(tmp_path):
@@ -88,14 +107,14 @@ def test_load_pages_skips_tiff_thumbnail_frame(tmp_path):
     pages = load_pages(p)
     assert len(pages) == 1
     # The content frame is the larger one (800x600), not the 100x75 thumbnail.
-    assert (pages[0].orig_width, pages[0].orig_height) == (800, 600)
+    assert pages[0].image.size == (800, 600)
 
 
 def test_pdf_rasterizes_each_page(pdf_path):
     pages = load_pages(pdf_path, pdf_dpi=150)
     assert len(pages) == 2
     # 612pt * 150/72 ~= 1275 px wide.
-    assert abs(pages[0].sent_width - 1275) <= 2
+    assert abs(pages[0].image.width - 1275) <= 2
     assert pages[0].output_stem == "doc_page_0001"
     assert pages[1].output_stem == "doc_page_0002"
 
@@ -226,12 +245,40 @@ def test_a_photo_is_turned_upright_and_measured_that_way(tmp_path):
     exif = Image.Exif()
     exif[0x0112] = 6  # stored on its side: turn 90 degrees to view
     Image.new("RGB", (800, 600), "white").save(p, exif=exif)
-    (page,) = load_pages(p, max_dimension=400)
-    assert (page.orig_width, page.orig_height) == (600, 800)
-    assert (page.sent_width, page.sent_height) == (300, 400)
+    (page,) = load_pages(p)
+    assert page.image.size == page_size(p) == (600, 800)
+    assert _uploaded(page, longest_side=400)[0].size == (300, 400)
+
+
+def test_the_size_of_a_page_is_known_without_loading_it(png_path, pdf_path):
+    assert page_size(png_path) == (800, 600)
+    assert page_size(pdf_path, dpi=150) == (1275, 1650)
 
 
 def test_pdf_pages_can_be_rendered_at_a_given_width(pdf_path):
     pages = list(iter_pages(pdf_path, pdf_widths=[1224, 306], stem="renamed"))
-    assert [(p.sent_width, p.sent_height) for p in pages] == [(1224, 1584), (306, 396)]
+    assert [p.image.size for p in pages] == [(1224, 1584), (306, 396)]
     assert [p.output_stem for p in pages] == ["renamed_page_0001", "renamed_page_0002"]
+
+
+@pytest.mark.parametrize("kind", ["pdf", "tiff"])
+def test_only_the_pages_that_are_wanted_are_loaded(tmp_path, kind):
+    p = tmp_path / f"ledger.{kind}"
+    frames = [Image.new("RGB", (100 + i, 50), "white") for i in range(4)]
+    if kind == "tiff":
+        frames[0].save(p, save_all=True, append_images=frames[1:])
+    else:
+        doc = pymupdf.open()
+        for frame in frames:
+            doc.new_page(width=frame.width, height=frame.height)
+        doc.save(p)
+    pages = load_pages(p, wanted=[1, 3], pdf_dpi=72)
+    assert [page.page_index for page in pages] == [1, 3]
+    assert [page.image.width for page in pages] == [101, 103]
+    # They have the names that they would have among all the others.
+    assert [page.output_stem for page in pages] == [page_stems("ledger", 4)[i] for i in (1, 3)]
+
+
+def test_the_one_page_of_a_file_is_called_like_the_file():
+    assert page_stems("letter", 1) == ["letter"]
+    assert page_stems("letter", 2) == ["letter_page_0001", "letter_page_0002"]

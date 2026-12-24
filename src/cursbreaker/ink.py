@@ -16,6 +16,10 @@ this module looks at the ink:
 3. ``_fit_words`` splits the row between the words, cutting at the real gaps in
    the ink and using each word's length only to choose *which* gaps.
 
+Text that came without any positions, because a person typed or pasted it, first
+gets rough ones from ``guess_boxes``, which sets the lengths of its lines against
+the rows of writing on the page.
+
 Nothing here reads text or changes it, and there is no API call. When the ink
 can't be made sense of, lines keep the boxes they came with.
 
@@ -137,24 +141,28 @@ def _find_slope(ink: np.ndarray) -> float:
     return best if sharpness(best) > 1.1 * sharpness(0.0) else 0.0
 
 
+def _reduced(image: Image.Image) -> tuple[np.ndarray, float]:
+    """The ink of a page on a reduced copy, and how much smaller that is."""
+    scale = min(1.0, _WORK_SIZE / max(image.size))
+    gray = image.convert("L")
+    if scale < 1:
+        gray = gray.resize(
+            (max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.BOX
+        )
+    return _binarize(np.asarray(gray, dtype=np.float32)), scale
+
+
 class _Page:
     """One page's ink, reduced and levelled, and the size and lean of its hand."""
 
     def __init__(self, image: Image.Image, lines: list[TranscribedLine]):
         self.size = image.size
-        self.scale = min(1.0, _WORK_SIZE / max(image.size))
-        gray = image.convert("L")
-        if self.scale < 1:
-            gray = gray.resize(
-                (max(1, round(image.width * self.scale)), max(1, round(image.height * self.scale))),
-                Image.BOX,
-            )
+        ink, self.scale = _reduced(image)
         # Distance from one line of writing down to the next.
         self.pitch = _line_pitch(lines) * self.scale
         self.usable = self.pitch >= _MIN_PITCH
         if not self.usable:
             return
-        ink = _binarize(np.asarray(gray, dtype=np.float32))
         self.slope = _find_slope(_without_rules(ink, self.pitch))
         self.ink = _without_rules(_level(ink, self.slope), self.pitch)
         self.height, self.width = self.ink.shape
@@ -202,25 +210,30 @@ def _smooth(values: np.ndarray, width: int) -> np.ndarray:
     return np.convolve(np.pad(values, width // 2, mode="edge"), np.ones(width) / width, mode="valid")
 
 
-def _rows_near(page: _Page, y: float, x0: float, x1: float, reach: float) -> list[tuple[float, float]]:
-    """Rows of writing between two x positions, within ``reach`` line spacings of
-    ``y``, as ``(y, amount of ink)``. Of any two too close together to be
+def _rows_in(ink: np.ndarray, pitch: float, lo: float, hi: float) -> list[tuple[float, float]]:
+    """Rows of writing between the heights ``lo`` and ``hi``, as ``(y, amount of
+    ink)``, given the ink at every height. Of any two too close together to be
     separate rows, the stronger is kept."""
-    a = int(max(0, min(page.width - 1, x0)))
-    b = max(a + 1, int(min(page.width, x1)))
-    ink = np.diff(page.total[:, b] - page.total[:, a]).astype(np.float64)
-    ink = _smooth(ink, int(page.pitch * 0.28))
-    lo = int(max(1, y - reach * page.pitch))
-    hi = int(min(len(ink) - 1, y + reach * page.pitch))
+    ink = _smooth(ink.astype(np.float64), int(pitch * 0.28))
+    lo, hi = int(max(1, lo)), int(min(len(ink) - 1, hi))
     if hi <= lo:
         return []
     here = ink[lo:hi]
     peaks = np.nonzero((here >= ink[lo - 1:hi - 1]) & (here > ink[lo + 1:hi + 1]) & (here > 0))[0] + lo
     kept: list[tuple[float, float]] = []
     for strength, at in sorted(((float(ink[p]), float(p)) for p in peaks), reverse=True):
-        if all(abs(at - k[0]) >= _ROW_APART * page.pitch for k in kept):
+        if all(abs(at - k[0]) >= _ROW_APART * pitch for k in kept):
             kept.append((at, strength))
     return sorted(kept)
+
+
+def _rows_near(page: _Page, y: float, x0: float, x1: float, reach: float) -> list[tuple[float, float]]:
+    """Rows of writing between two x positions, within ``reach`` line spacings of
+    ``y``, as ``(y, amount of ink)``."""
+    a = int(max(0, min(page.width - 1, x0)))
+    b = max(a + 1, int(min(page.width, x1)))
+    ink = np.diff(page.total[:, b] - page.total[:, a])
+    return _rows_in(ink, page.pitch, y - reach * page.pitch, y + reach * page.pitch)
 
 
 def _follow_row(page: _Page, y: float, x0: float, x1: float) -> np.ndarray:
@@ -537,6 +550,151 @@ def _choose_rows(page: _Page, lines: list[TranscribedLine], estimated: list[bool
         k = back[i][k]
         chosen.append(options[i][k])
     return chosen[::-1]
+
+
+# --------------------------------------------------------------------------- #
+# Text that came without positions
+# --------------------------------------------------------------------------- #
+# What it costs to find no row for a line of text, and to pass over a row full of
+# writing. A row and a line of quite different lengths cost up to 8.
+_NO_ROW = 3.0
+_ROW_LEFT_OVER = 1.2
+
+
+@dataclass
+class _Row:
+    """One row of writing."""
+
+    y: float
+    x0: float
+    x1: float
+    ink: float
+
+    @property
+    def width(self) -> float:
+        return self.x1 - self.x0
+
+
+def _written_part(ink: np.ndarray) -> tuple[int, int]:
+    """From where to where a row is written, given its ink in every column. A small
+    bit further from the rest than it is wide is left out: the dark edge of a page,
+    a stain."""
+    at = np.nonzero(ink)[0]
+    parts = np.split(at, np.nonzero(np.diff(at) > 0.06 * len(ink))[0] + 1)
+    for end, beside in ((0, 1), (-1, -2)):
+        while len(parts) > 1:
+            part, rest = parts[end], parts[beside]
+            gap = max(rest[0] - part[-1], part[0] - rest[-1])
+            if part[-1] - part[0] >= gap or ink[part].sum() >= 0.25 * ink.sum():
+                break
+            parts.pop(end)
+    return int(parts[0][0]), int(parts[-1][-1]) + 1
+
+
+def _all_rows(ink: np.ndarray, pitch: float) -> list[_Row]:
+    """Every row of writing on the page, if they are ``pitch`` apart."""
+    rows = []
+    for y, _ in _rows_in(ink.sum(1), pitch, 0, len(ink)):
+        band = ink[int(max(0, y - 0.3 * pitch)):int(y + 0.3 * pitch) + 1]
+        columns = band.sum(0)
+        if columns.any():
+            x0, x1 = _written_part(columns)
+            rows.append(_Row(y, x0, x1, float(columns[x0:x1].sum()) / len(band)))
+    return rows
+
+
+def _lines_on_rows(units: np.ndarray, rows: list[_Row], page_width: int) -> tuple[float, dict[int, int]]:
+    """Which row each line of text is on, both taken in order. ``units`` are the
+    lengths the lines should have, in letters. Long lines belong on long rows;
+    lines and rows without a counterpart are passed over. Returns how badly text
+    and rows agree, and the rows by line."""
+    n, m = len(units), len(rows)
+    width, ink = np.array([r.width for r in rows]), np.array([r.ink for r in rows])
+    # What is typical is best seen in the strongest rows, as many as the text has
+    # lines; the others may be mere specks.
+    strong = np.argsort(ink)[-n:]
+    letter, dark = np.median(width[strong]) / np.median(units), np.median(ink[strong]) / np.median(units)
+    passing = 0.15 + _ROW_LEFT_OVER * np.minimum(1, ink / np.median(ink[strong]))
+    passing = np.concatenate([[0], passing.cumsum()])
+    rows_by_line: dict[int, int] = {}
+    # How large the hand is shows only once the lines are on their rows.
+    for _ in range(3):
+        misfit = np.minimum(4, ((width - np.outer(units, letter)) / (0.18 * page_width)) ** 2)
+        misfit += np.minimum(4, np.log(np.maximum(ink, 1e-9) / np.outer(units, dark)) ** 2)
+        # best[i, j]: the first i lines dealt out to the first j rows. Rows above and
+        # below the text are easier to pass over: letterheads, stamps, stains.
+        best = np.empty((n + 1, m + 1))
+        best[0] = passing / 2
+        takes_line = np.zeros((n + 1, m + 1), dtype=bool)
+        takes_row = np.zeros((n + 1, m + 1), dtype=bool)
+        for i in range(1, n + 1):
+            on_row = np.concatenate([[np.inf], best[i - 1, :-1] + misfit[i - 1]])
+            nowhere = best[i - 1] + _NO_ROW
+            pass_cost = passing / 2 if i == n else passing
+            here = np.minimum(on_row, nowhere) - pass_cost
+            lowest = np.minimum.accumulate(here)
+            best[i] = lowest + pass_cost
+            takes_line[i] = lowest == here
+            takes_row[i] = (lowest < here) | (on_row <= nowhere)
+        rows_by_line, i, j = {}, n, m
+        while i:
+            line, row = int(takes_line[i, j]), int(takes_row[i, j])
+            if line and row:
+                rows_by_line[i - 1] = j - 1
+            i, j = i - line, j - row
+        if not rows_by_line:
+            break
+        letter = np.median([width[r] / units[l] for l, r in rows_by_line.items()])
+        dark = np.median([ink[r] / units[l] for l, r in rows_by_line.items()])
+    return float(best[n, m]), rows_by_line
+
+
+def guess_boxes(image: Image.Image, texts: list[str]) -> tuple[list[PixelBox], set[int]] | None:
+    """A first idea of where each line of ``texts`` is, for text nobody gave any
+    positions with, such as a transcription someone typed or pasted.
+
+    How far apart the lines are and where the first one is has to come from the
+    page. All sensible distances are tried, and the one with which the lengths of
+    the lines agree best with the rows of writing wins. ``settle_on_ink`` can then
+    do the fine work. Returns the boxes, and the indexes of the lines no row was
+    found for; ``None`` when there is no writing to be seen."""
+    if not texts:
+        return None
+    raw, scale = _reduced(image)
+    height, width = raw.shape
+    units = np.array([_units(text.split()) for text in texts])
+    rough = min(60.0, height / max(20, len(texts)))
+    slope = _find_slope(_without_rules(raw, rough))
+    level = _level(raw, slope)
+    edge = round(0.04 * width)      # often the dark ground a page was scanned on
+    best = None
+    pitch, widest = max(_MIN_PITCH, height / 90), height / len(texts)
+    while pitch <= widest:
+        ink = _without_rules(level, pitch)
+        ink[:, :edge] = ink[:, width - edge:] = False
+        rows = _all_rows(ink, pitch)
+        if rows:
+            cost, rows_by_line = _lines_on_rows(units, rows, width)
+            if rows_by_line and (best is None or cost < best[0]):
+                best = cost, {line: rows[r] for line, r in rows_by_line.items()}, pitch
+        pitch *= 1.3
+    if best is None:
+        return None
+    _, found, pitch = best
+    first, last = min(found), max(found)
+    heights = np.interp(range(len(texts)), sorted(found), [found[i].y for i in sorted(found)])
+    boxes = []
+    for i, y in enumerate(heights):
+        y += pitch * (min(0, i - first) + max(0, i - last))   # beyond the rows that were found
+        x0, x1 = (found[i].x0, found[i].x1) if i in found else (0.05 * width, 0.95 * width)
+        y += ((x0 + x1) / 2 - width / 2) * slope
+        half = pitch / 2.6  # what ``_line_pitch`` takes a single line for
+        y = min(max(y, half), max(half, height - half))
+        boxes.append(PixelBox(
+            x0=round(x0 / scale), y0=round((y - half) / scale),
+            x1=min(image.width, round(x1 / scale)), y1=min(image.height, round((y + half) / scale)),
+        ))
+    return boxes, set(range(len(texts))) - set(found)
 
 
 # --------------------------------------------------------------------------- #
