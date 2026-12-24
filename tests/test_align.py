@@ -1,3 +1,5 @@
+import pytest
+
 from cursbreaker.align import align_lines, align_words, sort_for_reading_order
 from cursbreaker.models import LineBox, OcrWord, PixelBox
 
@@ -121,8 +123,9 @@ def test_dedupes_paired_wide_and_narrow_detections_for_one_line():
         LineBox(text="MOORE",  box_2d=[91, 562, 110, 887]),  # wide
         LineBox(text="x",      box_2d=[95, 505, 108, 549]),  # narrow, same y
     ]
-    out = sort_for_reading_order(boxes)
-    assert [b.text for b in out] == ["MOSES", "MOORE"]
+    out = align_lines(["MOSES", "MOORE"], boxes)
+    assert [p.text for p in out] == ["MOSES", "MOORE"]
+    assert [p.box_2d for p in out] == [boxes[0].box_2d, boxes[2].box_2d]
 
 
 def test_keeps_tightly_spaced_real_lines():
@@ -148,8 +151,8 @@ def test_clamps_anomalously_tall_box_to_column_median_height():
         LineBox(text="c",    box_2d=[160, 50, 180, 800]),  # h=20
         LineBox(text="tall", box_2d=[190, 50, 240, 800]),  # h=50
     ]
-    out = sort_for_reading_order(boxes)
-    tall = next(b for b in out if b.text == "tall")
+    out = align_lines([b.text for b in boxes], boxes)
+    tall = next(p for p in out if p.text == "tall")
     assert tall.box_2d[2] - tall.box_2d[0] == 20  # clamped to median
 
 
@@ -161,8 +164,8 @@ def test_does_not_clamp_modestly_taller_boxes():
         LineBox(text="b", box_2d=[130, 50, 152, 800]),  # h=22
         LineBox(text="c", box_2d=[170, 50, 195, 800]),  # h=25 (1.13 * median)
     ]
-    out = sort_for_reading_order(boxes)
-    assert sorted(b.box_2d[2] - b.box_2d[0] for b in out) == [20, 22, 25]
+    out = align_lines([b.text for b in boxes], boxes)
+    assert sorted(p.box_2d[2] - p.box_2d[0] for p in out) == [20, 22, 25]
 
 
 def test_normalizes_a_lone_narrow_box_to_column_width():
@@ -175,8 +178,8 @@ def test_normalizes_a_lone_narrow_box_to_column_width():
         LineBox(text="c", box_2d=[180, 100, 200, 700]),
         LineBox(text="d", box_2d=[220, 100, 240, 150]),  # narrow partial
     ]
-    out = sort_for_reading_order(boxes)
-    narrow_now = next(b for b in out if b.text == "d")
+    out = align_lines([b.text for b in boxes], boxes)
+    narrow_now = next(p for p in out if p.text == "d")
     assert narrow_now.box_2d[3] >= 600
 
 
@@ -279,3 +282,168 @@ def test_extras_extend_column_at_typical_line_cadence():
     gaps = [b - a for a, b in zip(ymins, ymins[1:])]
     median_gap = sorted(gaps)[len(gaps) // 2]
     assert 18 <= median_gap <= 30, f"extras did not extend at column cadence: {gaps}"
+
+
+# ---- an ordinary letter ------------------------------------------------------
+# The layout that used to come out scrambled: a date at the right, a short
+# salutation and last line, a closing and signature at the right.
+LETTER = [
+    ("Charlotte N.C. July 5th 1893", [60, 560, 90, 930]),
+    ("My dear Sister,", [110, 90, 140, 330]),
+    ("I take my pen in hand to let you know that we", [160, 150, 190, 930]),
+    ("are all well at present and hope these few lines", [200, 80, 230, 925]),
+    ("may find you enjoying the same blessing. Father", [240, 82, 270, 930]),
+    ("has been at the mill since Tuesday and the crop", [280, 80, 310, 915]),
+    ("is nearly in.", [320, 80, 350, 290]),
+    ("Your affectionate brother", [380, 520, 410, 900]),
+    ("Thomas", [430, 640, 465, 820]),
+]
+TEXTS = [text for text, _ in LETTER]
+
+
+def _misread(text: str) -> str:
+    """The locating pass never reads a hard hand quite the same way twice."""
+    return text.replace("e", "c", 1).replace("t", "l", 1)
+
+
+def _detect(skip=(), read=_misread):
+    return [
+        LineBox(text=read(text), box_2d=list(box))
+        for i, (text, box) in enumerate(LETTER) if i not in skip
+    ]
+
+
+def test_an_ordinary_letter_keeps_every_line_on_its_own_box():
+    for read in (str, _misread):
+        out = align_lines(TEXTS, _detect(read=read))
+        assert [(p.text, p.box_2d) for p in out] == LETTER
+
+
+def test_one_missed_line_does_not_shift_the_lines_after_it():
+    out = align_lines(TEXTS, _detect(skip={4}))
+    assert [p.text for p in out] == TEXTS
+    for i, p in enumerate(out):
+        if i != 4:
+            assert p.box_2d == LETTER[i][1], p.text
+    # The missed line is estimated into the gap between its neighbours.
+    assert out[4].is_interpolated
+    assert LETTER[3][1][0] < out[4].box_2d[0] < LETTER[5][1][0]
+
+
+def test_a_date_read_out_of_order_still_finds_its_box():
+    # Pass 1 reads the date first; pass 2 lists it last.
+    detected = _detect()
+    out = align_lines(TEXTS, detected[1:] + detected[:1])
+    assert [p.box_2d for p in out] == [box for _, box in LETTER]
+
+
+def test_two_columns_are_told_apart_from_a_right_aligned_date():
+    left = [LineBox(text=f"left {i}", box_2d=[100 + 40 * i, 50, 130 + 40 * i, 450]) for i in range(4)]
+    right = [LineBox(text=f"right {i}", box_2d=[100 + 40 * i, 520, 130 + 40 * i, 930]) for i in range(4)]
+    heading = LineBox(text="heading", box_2d=[40, 100, 80, 900])
+    mixed = [heading] + [b for pair in zip(left, right) for b in pair]
+    assert [b.text for b in sort_for_reading_order(mixed)] == (
+        ["heading"] + [b.text for b in left] + [b.text for b in right]
+    )
+    # A letter has no gutter, whatever its date and signature do.
+    assert [b.text for b in sort_for_reading_order(_detect(read=str))] == TEXTS
+
+
+def test_a_paragraph_without_line_breaks_gets_them_back():
+    reflowed = [TEXTS[0], TEXTS[1], " ".join(TEXTS[2:7]), TEXTS[7], TEXTS[8]]
+    out = align_lines(reflowed, _detect())
+    assert [(p.text, p.box_2d) for p in out] == LETTER
+
+
+def test_one_box_around_a_paragraph_is_shared_between_its_lines():
+    paragraph = LineBox(text=" ".join(TEXTS[2:7]), box_2d=[160, 80, 350, 930])
+    detected = _detect()
+    out = align_lines(TEXTS, detected[:2] + [paragraph] + detected[7:])
+    assert [p.text for p in out] == TEXTS
+    tops = [p.box_2d[0] for p in out]
+    assert tops == sorted(tops)
+    for i in range(2, 7):  # each lands within a line of where it belongs
+        assert abs(tops[i] - LETTER[i][1][0]) < 20
+
+
+def test_differing_readings_are_kept_for_the_reviewer():
+    detected = _detect(read=str)
+    detected[2].text = "I take my hen in hand to let you know that we"
+    detected[3].text = "Are all well at present, and hope these few lines"  # only punctuation
+    out = align_lines(TEXTS, detected)
+    assert [p.second_reading for p in out if p.second_reading] == [detected[2].text]
+
+
+def test_blank_lines_mark_new_paragraphs():
+    lines = [TEXTS[0], "", TEXTS[1], "", "", TEXTS[2], *TEXTS[3:7], "", *TEXTS[7:]]
+    for detected in (_detect(), []):
+        out = align_lines(lines, detected)
+        assert [p.text for p in out] == TEXTS
+        assert [i for i, p in enumerate(out) if p.new_paragraph] == [1, 2, 7]
+
+
+def test_a_line_the_transcription_left_out_is_kept_and_marked():
+    letterhead = LineBox(text="Mecklenburg Mills Company", box_2d=[10, 300, 40, 700])
+    out = align_lines(TEXTS, [letterhead] + _detect())
+    assert [p.text for p in out] == [letterhead.text] + TEXTS
+    assert [p.is_extra for p in out] == [True] + [False] * len(TEXTS)
+
+
+def test_a_page_on_its_side_keeps_its_boxes():
+    turned = [LineBox(text=t, box_2d=[b[1], b[0], b[3], b[2]]) for t, b in LETTER]
+    out = align_lines(TEXTS, turned)
+    assert [p.box_2d for p in out] == [b.box_2d for b in turned]
+
+
+def test_nonsense_boxes_never_cost_any_text():
+    broken = [
+        LineBox(text="x", box_2d=[]), LineBox(text="y", box_2d=[5, 5, 5, 5]),
+        LineBox(text=TEXTS[2], box_2d=[190, 930, 160, 150]),   # corners swapped
+        LineBox(text=TEXTS[3], box_2d=[200, -40, 230, 4000]),  # off the page
+    ]
+    out = align_lines(TEXTS, broken)
+    assert [p.text for p in out] == TEXTS
+    assert out[2].box_2d == [160, 150, 190, 930]
+    assert all(0 <= v <= 1000 for p in out for v in p.box_2d)
+
+
+@pytest.mark.parametrize("name, box, place", [
+    ("page number, bottom right", [960, 930, 975, 960], 10),
+    ("page number, bottom left", [960, 60, 975, 90], 10),
+    ("date, top right", [20, 700, 45, 930], 0),
+    ("note in the margin", [420, 940, 450, 990], 4),
+])
+def test_a_left_out_line_is_read_at_its_height(name, box, place):
+    # Line ends are ragged: only the two long lines reach over to the right edge.
+    lines = [LineBox(text=f"{word} line of a letter", box_2d=[90 * i + 60, 90, 90 * i + 95, end])
+             for i, (word, end) in enumerate(zip(
+                 "first second third fourth fifth sixth seventh eighth ninth tenth".split(),
+                 (400, 960, 700, 610, 520, 950, 480, 700, 300, 250)))]
+    out = align_lines([line.text for line in lines], lines + [LineBox(text="Fol. 7", box_2d=box)])
+    assert [i for i, p in enumerate(out) if p.is_extra] == [place], name
+
+
+@pytest.mark.parametrize("name, box, place", [
+    ("under the left column", [950, 200, 970, 240], 6),
+    ("under the right column", [950, 700, 970, 740], 11),
+    ("in the middle, under both", [960, 490, 975, 510], 11),
+    ("over the right column", [110, 650, 130, 800], 6),
+])
+def test_a_left_out_line_stays_with_its_column(name, box, place):
+    words = "one two three four five six seven eight nine ten".split()
+    lines = [LineBox(text="Minutes of the Meeting", box_2d=[30, 80, 70, 920])] + [
+        LineBox(text=f"{word} hundred and {word}",
+                box_2d=[150 + 160 * (i % 5), 80 + 460 * (i // 5), 190 + 160 * (i % 5), 460 + 460 * (i // 5)])
+        for i, word in enumerate(words)
+    ]
+    out = align_lines([line.text for line in lines], lines + [LineBox(text="Fol. 7", box_2d=box)])
+    assert [i for i, p in enumerate(out) if p.is_extra] == [place], name
+
+
+def test_align_words_keeps_measured_boxes_where_tesseract_disagrees():
+    measured = [_word("Cause", 5, 70), _word("of", 80, 100), _word("Death", 120, 280)]
+    out = align_words(
+        "Cause of Death", [_word("Cause", 10, 60), _word("0f", 70, 95)], _LINE,
+        matched_conf=95, fallback_conf=60, fallback=measured,
+    )
+    assert [(w.box.x0, w.box.x1) for w in out] == [(10, 60), (80, 100), (120, 280)]

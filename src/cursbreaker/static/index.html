@@ -4,19 +4,26 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CursBreaker</title>
-  <link rel="stylesheet" href="/static/styles.css?v=36" />
-  <link rel="icon" type="image/png" href="/static/favicon.png" />
   <script>
-    /* Apply the saved theme before first paint so light-theme users see no flash. */
-    try { if (localStorage.getItem("cb.theme") === "light") document.documentElement.dataset.theme = "light"; } catch (e) {}
+    /* Before anything is drawn, so that nothing flashes or jumps: the colors and the
+       text size chosen on this page, or else the colors this computer uses. */
+    (() => {
+      const saved = (name) => { try { return localStorage.getItem(name) || ""; } catch (e) { return ""; } };
+      const look = document.documentElement.dataset;
+      const light = window.matchMedia("(prefers-color-scheme: light)").matches;
+      // Earlier versions noted "dark" for everybody, chosen or not.
+      look.theme = saved("cb.colors") || (light || saved("cb.theme") === "light" ? "light" : "dark");
+      look.text = saved("cb.text");
+    })();
   </script>
+  <link rel="stylesheet" href="/static/styles.css?v=39" />
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
 
-  <!-- Single global live region: transient status (key saved/cleared, estimate
-       ready, job done/failed, errors) is routed here so screen readers hear the
-       outcome reliably, even when a per-section message box toggles `hidden`. -->
+  <!-- The one place that screen readers are told things from: what has just been
+       done, how far a batch is, and that it has finished. See announce(). -->
   <p id="a11y-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
 
   <header class="topbar" role="banner">
@@ -24,287 +31,456 @@
       <span class="logo" aria-hidden="true">CB</span>
       <div>
         <h1>CursBreaker</h1>
-        <p class="tagline">Transcribe handwriting using Gemini, Claude or OpenAI</p>
+        <p class="tagline">Transcribe handwriting using Gemini, Claude or ChatGPT</p>
       </div>
     </div>
-    <div class="theme-switch" role="radiogroup" aria-label="Color theme">
-      <input type="radio" name="theme" id="theme-dark" value="dark" class="theme-radio" checked />
-      <label for="theme-dark" class="theme-seg"><span class="seg-icon" aria-hidden="true">&#127769;</span>Dark</label>
-      <input type="radio" name="theme" id="theme-light" value="light" class="theme-radio" />
-      <label for="theme-light" class="theme-seg"><span class="seg-icon" aria-hidden="true">&#9728;&#65039;</span>Light</label>
+    <div class="topbar-buttons">
+      <button id="display-open" class="btn" type="button">Text size and colors</button>
+      <button id="advanced-open" class="btn" type="button">Advanced settings</button>
     </div>
   </header>
 
   <main id="main" tabindex="-1">
-    <section class="card" id="settings-card" aria-labelledby="settings-heading">
-      <div class="card-head settings-head">
-        <h2 id="settings-heading" class="settings-title">
-          <button id="settings-toggle" class="disclosure" type="button"
-                  aria-expanded="true" aria-controls="settings-body">
-            <span class="chev" aria-hidden="true"></span>Settings
-          </button>
-        </h2>
-        <span id="key-status" class="badge">checking&hellip;</span>
-      </div>
+    <p id="gone" class="notice warn" role="alert" hidden><b>CursBreaker isn't running any more.</b>
+      Start it again to go on. Everything that has been read is kept.</p>
 
-      <div id="settings-body" class="settings-body">
-          <!-- Which hosted service transcribes. Institutions often approve one
-               AI vendor and not others, so this is a first-class choice rather
-               than a build-time decision; each provider keeps its own saved
-               key, so switching back and forth never means re-pasting. -->
-          <fieldset class="field">
-            <legend>AI service</legend>
-            <div id="provider-choices" class="provider-choices"></div>
-            <p id="provider-note" class="hint" role="status" aria-live="polite"></p>
-          </fieldset>
+    <!-- ------------------------------ the start page ------------------------------ -->
+    <div id="home" class="home">
+      <div class="steps">
 
-          <div class="field">
-            <label for="api_key" id="api_key-label">Gemini <abbr title="Application Programming Interface">API</abbr> key</label>
-            <div class="row">
-              <input type="password" id="api_key" placeholder="Paste your key" autocomplete="off"
-                     aria-describedby="api_key-hint" />
-              <!-- Grouped so the pair wraps under the field together, rather than
-                   one button dropping to its own line in a narrow sidebar. -->
-              <div class="row-btns">
-                <button id="save-key" class="btn small" type="button">Save key</button>
-                <button id="clear-key" class="btn small" type="button">Clear</button>
-              </div>
-            </div>
-            <!-- Text set per provider by applyProviderChrome(); the default
-                 here is what a no-JS/pre-hydration render shows. -->
-            <p id="api_key-hint" class="hint">Stored locally on this machine; sent only to the AI service you choose, never anywhere else.</p>
-            <!-- Filled per provider by renderKeyHelp(); the steps and the
-                 console link differ for each service. -->
-            <details class="advanced keyhelp">
-              <summary id="keyhelp-summary">No API key? How to get one</summary>
-              <div class="keyhelp-body" id="keyhelp-body"></div>
-            </details>
-            <div id="key-info" class="key-info" role="status" aria-live="polite" hidden></div>
+        <section class="card" aria-labelledby="who-heading">
+          <h2 id="who-heading" tabindex="-1">1. Choose how your pages are read</h2>
+          <div id="who-chosen" class="chosen" hidden>
+            <p id="who-summary" class="state"></p>
+            <button id="who-change" class="btn" type="button" aria-label="Change how your pages are read">Change</button>
           </div>
+          <div id="who-body">
+            <fieldset id="who-choices" class="choices">
+              <legend class="sr-only">How your pages are read</legend>
+              <!-- settings.js puts one choice for each AI service here -->
+              <label class="choice"><input type="radio" name="who" value="text" />
+                <span><b>This computer reads them</b>
+                <span class="hint">Only for printed and typed pages, such as newspapers. Free, and needs no internet.</span></span></label>
+              <label class="choice"><input type="radio" name="who" value="own" />
+                <span><b>I type or paste the text myself</b>
+                <span class="hint">CursBreaker puts every word in its place on the page. Free, and needs no internet.</span></span></label>
+            </fieldset>
+            <p id="print-note" class="hint" hidden></p>
 
-          <fieldset class="field">
-            <legend>Content type</legend>
-            <label class="radio"><input type="radio" name="content_type" value="handwriting" /> <b>Handwriting</b> &mdash; the AI service transcribes the whole page (printed text included).</label>
-            <label class="radio"><input type="radio" name="content_type" value="text" /> <b>Printed only</b> &mdash; Tesseract <abbr title="optical character recognition">OCR</abbr>s locally; no API call, no cost.</label>
-          </fieldset>
-          <div id="tesseract-info" class="key-info" role="status" aria-live="polite" hidden></div>
-
-          <fieldset class="field">
-            <legend>Transcription mode <span class="muted">(handwriting flow)</span></legend>
-            <label class="radio"><input type="radio" name="mode" value="two_pass" /> <b>Two-pass</b> &mdash; best accuracy (transcribe, then locate). ~2&times; API cost.</label>
-            <label class="radio"><input type="radio" name="mode" value="one_pass" /> <b>One-pass</b> &mdash; faster &amp; cheaper (text + boxes in one call).</label>
-            <label class="radio"><input type="checkbox" id="refine_word_boxes" /> <b>Refine word positions with Tesseract</b> &mdash; keeps the AI service's transcription as the text; uses Tesseract only to place words more precisely where they agree. Needs Tesseract; improves word location, never the wording.</label>
-          </fieldset>
-
-          <label class="field">
-            <span>Model</span>
-            <select id="model" aria-describedby="model-pricing"></select>
-          </label>
-          <p id="model-pricing" class="hint" role="status" aria-live="polite"></p>
-
-          <details class="advanced">
-            <summary>Advanced</summary>
-            <div class="grid2">
-              <label class="field"><span>Temperature</span><input type="number" id="temperature" step="0.1" min="0" max="2" /></label>
-              <label class="field"><span>Thinking level</span>
-                <select id="thinking_level">
-                  <option value="">(use budget)</option>
-                  <option>low</option>
-                  <option>medium</option>
-                  <option>high</option>
-                </select>
-              </label>
-              <label class="field"><span>Thinking budget (tokens)</span><input type="number" id="thinking_budget" min="0" step="128" /></label>
-              <label class="field"><span>Media resolution</span>
-                <select id="media_resolution"><option>high</option><option>medium</option><option>low</option></select>
-              </label>
-              <label class="field"><span><abbr title="Portable Document Format">PDF</abbr> <abbr title="dots per inch — how finely a PDF page is rendered to an image">DPI</abbr></span><input type="number" id="pdf_dpi" step="50" min="72" /></label>
-              <label class="field"><span>Max image dimension (0 = original)</span><input type="number" id="max_dimension" step="256" min="0" /></label>
-              <label class="field"><span>Word confidence (<abbr title="HTML-based OCR — an open format storing recognized words and where they sit on the page">hOCR</abbr>)</span><input type="number" id="word_confidence" min="0" max="100" /></label>
-              <label class="field"><span>Tesseract language</span>
-                <input id="tesseract_language" list="tesseract-langs" placeholder="eng" />
-                <datalist id="tesseract-langs"></datalist>
-              </label>
+            <!-- How to get a key for the service that is chosen -->
+            <div id="key-part" class="key-part" hidden>
+              <p id="cost-note"></p>
+              <!-- Only ChatGPT: signing in with a plan, instead of a key -->
+              <div id="plan-part" hidden>
+                <p id="plan-state" class="state" hidden></p>
+                <p id="plan-problem" class="problem" role="alert"></p>
+                <div class="actions">
+                  <a id="plan-sign-in" class="btn primary" href="/auth/begin" aria-describedby="plan-hint">Continue with ChatGPT</a>
+                  <button id="plan-use" class="btn primary" type="button" hidden>Use my ChatGPT plan</button>
+                  <a id="plan-usage" class="btn" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Manage usage (in a new tab)</a>
+                  <button id="plan-sign-out" class="btn" type="button" hidden>Sign out of ChatGPT</button>
+                </div>
+                <p id="plan-hint" class="hint">This takes you to OpenAI's page for signing in, and then back here.</p>
+              </div>
+              <p id="key-state" class="state" hidden></p>
+              <div class="actions">
+                <button id="key-use" class="btn" type="button" hidden>Use my key instead</button>
+                <button id="key-check" class="btn" type="button" hidden>Check it again</button>
+                <button id="key-remove" class="btn" type="button" hidden>Remove this key</button>
+              </div>
+              <details id="key-help" class="more">
+                <summary id="key-help-title"></summary>
+                <p>A key is like a password. It lets CursBreaker use the service for you. This is how to get one:</p>
+                <ol id="key-steps"></ol>
+                <p><a id="key-link" class="btn" target="_blank" rel="noopener noreferrer"></a></p>
+                <label for="key-input" id="key-label"></label>
+                <div class="field-row">
+                  <input type="text" id="key-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="key-problem key-hint" />
+                  <button id="key-save" class="btn primary" type="button">Save the key</button>
+                </div>
+                <p id="key-problem" class="problem" role="alert"></p>
+                <p id="key-hint" class="hint"></p>
+              </details>
             </div>
-            <label class="check"><input type="checkbox" id="preprocess" /> <span>Preprocess images (orientation, gentle denoise/brightness)</span></label>
+            <button id="who-done" class="btn primary" type="button" hidden>Done</button>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="files-heading">
+          <h2 id="files-heading" tabindex="-1">2. Add your scans</h2>
+          <div id="dropzone" class="dropzone">
+            <div class="actions">
+              <button id="browse" class="btn" type="button">Choose files&hellip;</button>
+              <button id="browse-folder" class="btn" type="button">Choose a whole folder&hellip;</button>
+            </div>
+            <p class="hint">Or drag them here. Pictures
+              (<abbr title="Tagged Image File Format">TIFF</abbr>, <abbr title="Joint Photographic Experts Group">JPEG</abbr>, <abbr title="Portable Network Graphics">PNG</abbr>, <abbr title="Graphics Interchange Format">GIF</abbr>)
+              and <abbr title="Portable Document Format">PDF</abbr> files. Your own files are never changed.</p>
+            <input type="file" id="file-input" multiple accept=".tif,.tiff,.jpg,.jpeg,.png,.gif,.pdf" hidden />
+          </div>
+          <p id="files-status"></p>
+          <!-- role="list" is explicit: Safari and VoiceOver drop it from lists without bullets. -->
+          <ul id="staged" class="staged" role="list" aria-labelledby="files-status"></ul>
+          <button id="unstage" class="btn" type="button" hidden>Take all of them off the list</button>
+        </section>
+
+        <section class="card" aria-labelledby="read-heading">
+          <h2 id="read-heading">3. Transcribe</h2>
+          <!-- Only for PDFs that can be searched already -->
+          <label id="skip-overlay-wrap" class="choice" hidden>
+            <input type="checkbox" id="skip-overlay" />
+            <span id="skip-overlay-label"></span>
+          </label>
+          <p id="price" class="price"></p>
+          <details id="price-details" class="more" hidden>
+            <summary>How this is worked out</summary>
+            <p id="price-basis" class="hint"></p>
           </details>
-        </div>
-    </section>
-
-    <div class="work-col">
-    <section class="card" aria-labelledby="documents-heading">
-      <div class="card-head"><h2 id="documents-heading">Documents</h2></div>
-      <div id="dropzone" class="dropzone">
-        <p><b>Drop image or PDF files here</b></p>
-        <p class="muted"><abbr title="Tagged Image File Format">TIFF</abbr>, <abbr title="Joint Photographic Experts Group">JPEG</abbr>, <abbr title="Portable Network Graphics">PNG</abbr>, <abbr title="Graphics Interchange Format">GIF</abbr>, PDF &mdash; bulk import supported</p>
-        <button class="btn" id="browse" type="button">Browse files</button>
-        <input type="file" id="file-input" multiple accept=".tif,.tiff,.jpg,.jpeg,.png,.gif,.pdf" hidden />
+          <button id="transcribe" class="btn primary big" type="button">Transcribe</button>
+          <p id="read-problem" class="problem" role="alert"></p>
+        </section>
       </div>
 
-      <!-- Big local batches: point at files already on this computer instead of
-           uploading copies. The server reads them in place (never modified). -->
-      <div class="path-add">
-        <label for="path-input">…or provide a path to a folder on your computer</label>
-        <div class="path-add-row">
-          <input type="text" id="path-input" class="path-input" autocomplete="off"
-                 spellcheck="false" placeholder="Paste a folder or file path, e.g. D:\Scans\Ledger1887" />
-          <button id="browse-folder" class="btn" type="button">Browse&hellip;</button>
-          <button id="add-path" class="btn" type="button">Add from path</button>
+      <section class="card earlier" aria-labelledby="earlier-heading">
+        <h2 id="earlier-heading" tabindex="-1">Your earlier work</h2>
+        <ul id="earlier" class="earlier-list" role="list" aria-labelledby="earlier-heading"></ul>
+        <p id="earlier-hint" class="hint"></p>
+        <h3>Work from somewhere else</h3>
+        <p class="hint">To correct a transcription from another computer or from long ago, choose each scan together with its .hocr file.</p>
+        <button id="open-finished" class="btn" type="button">Open finished files&hellip;</button>
+        <input type="file" id="finished-input" multiple accept=".hocr,.tif,.tiff,.jpg,.jpeg,.png,.gif,.pdf" hidden />
+        <p id="open-problem" class="problem" role="alert"></p>
+      </section>
+
+      <details class="glossary more">
+        <summary>Glossary: what some words mean</summary>
+        <dl>
+          <dt>Handwriting transcription</dt>
+          <dd>Turning the handwriting on a scanned page into typed text.</dd>
+          <dt>AI service</dt>
+          <dd>A company's computers that can read pictures of handwriting: Google Gemini, Anthropic Claude or OpenAI ChatGPT. Your pages are sent to the one you choose, over the internet.</dd>
+          <dt><abbr title="Application Programming Interface">API</abbr> key</dt>
+          <dd>A private code, like a password, that lets CursBreaker use an AI service for you. Here it is just called a key.</dd>
+          <dt>Token</dt>
+          <dd>What an AI service counts, and charges for: small pieces of text and picture.</dd>
+          <dt><abbr title="Optical Character Recognition">OCR</abbr></dt>
+          <dd>Reading text out of a picture.</dd>
+          <dt>Searchable PDF</dt>
+          <dd>A PDF file that looks like the scan, but in which you can search for words and copy them.</dd>
+          <dt><abbr title="HTML-based Optical Character Recognition">hOCR</abbr> and <abbr title="Analyzed Layout and Text Object">ALTO</abbr></dt>
+          <dd>Files for library systems. They hold every word, and its place on the page.</dd>
+          <dt>Bounding box</dt>
+          <dd>The rectangle around a line or a word that marks its place on the page.</dd>
+          <dt><abbr title="dots per inch">DPI</abbr></dt>
+          <dd>How finely a page is scanned. 300 is usual.</dd>
+        </dl>
+      </details>
+    </div>
+
+    <!-- ------------------------------ one batch ------------------------------ -->
+    <section id="batch" class="card batch" aria-labelledby="batch-heading" hidden>
+      <p><a href="#" class="back"><span aria-hidden="true">&lsaquo;</span> Back to the start</a></p>
+      <h2 id="batch-heading" tabindex="-1"></h2>
+      <p id="batch-state" class="batch-state"></p>
+      <div id="progress" class="progress" role="progressbar" aria-label="Pages read" aria-valuemin="0"><div id="progress-bar"></div></div>
+
+      <div id="waiting" class="notice warn" role="alert" hidden>
+        <p id="waiting-why"></p>
+        <p id="waiting-until"></p>
+        <div class="actions">
+          <a id="waiting-link" class="btn" target="_blank" rel="noopener noreferrer"></a>
+          <button id="waiting-key" class="btn" type="button">Use another key or service</button>
+          <button id="try-again" class="btn primary" type="button">Try again now</button>
         </div>
-        <p class="hint">Click <b>Browse&hellip;</b> to pick a folder on this computer, or paste a path. Files are read in place &mdash; not copied or modified.</p>
-      </div>
-
-      <!-- role="list" is explicit: list-style:none drops the implicit list
-           role in Safari/VoiceOver, which would otherwise stop announcing it. -->
-      <ul id="staged" class="staged" role="list" aria-label="Files ready to transcribe"></ul>
-
-      <!-- Pick which output formats to create before running. Leaving every box
-           unchecked creates all of them (the original behaviour); checking some
-           creates only those, which saves work and disk on big batches — the
-           searchable PDF is the heavy one. -->
-      <fieldset class="output-formats">
-        <legend>Output formats <span class="muted">(leave all unchecked to create every format)</span></legend>
-        <label><input type="checkbox" id="out-txt" value="txt" /> Text</label>
-        <label><input type="checkbox" id="out-hocr" value="hocr" /> hOCR</label>
-        <label><input type="checkbox" id="out-alto" value="alto" /> ALTO</label>
-        <label><input type="checkbox" id="out-pdf" value="pdf" /> Searchable PDF</label>
-      </fieldset>
-
-      <!-- Appears only when some staged PDFs already carry a searchable text
-           layer (detected in the background) and a searchable PDF will be built.
-           One choice for the whole batch: keep those files' existing layer and
-           pass them through unchanged, rather than adding a second overlay. -->
-      <div id="skip-overlay-wrap" class="skip-overlay" hidden>
-        <label>
-          <input type="checkbox" id="skip-overlay" />
-          <span id="skip-overlay-label"></span>
-        </label>
       </div>
 
       <div class="actions">
-        <button id="transcribe" class="btn primary" type="button" disabled>Transcribe</button>
-        <button id="estimate" class="btn" type="button" disabled>Estimate cost</button>
-        <span id="action-note" class="muted" role="status" aria-live="polite"></span>
-        <!-- Appears once there's a batch to clear (staged files, progress, or
-             results). Frees the staged uploads + generated outputs on the server
-             so a fresh batch has room; the user's own on-disk originals are kept. -->
-        <button id="clear-batch" class="btn clear-batch" type="button" hidden>Clear batch</button>
+        <button id="stop" class="btn" type="button" hidden>Stop here</button>
+        <button id="carry-on" class="btn primary" type="button" hidden></button>
       </div>
-      <div id="estimate-info" class="key-info estimate-info" role="status" aria-live="polite" hidden></div>
-    </section>
 
-    <section class="card" id="progress-card" aria-labelledby="progress-heading" hidden>
-      <div class="card-head">
-        <h2 id="progress-heading">Progress</h2>
-        <button id="cancel-job" class="btn small" type="button" hidden>Cancel</button>
-      </div>
-      <div id="progress" class="progress" role="progressbar"
-           aria-labelledby="progress-heading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <div id="progress-bar" class="progress-bar"></div>
-      </div>
-      <p id="progress-text" class="muted" role="status" aria-live="polite"></p>
-      <!-- Disk-full pause: the worker is blocked (no more files, no API spend)
-           until the user frees space and resumes, or stops with what's saved.
-           role="alert" so it's announced the moment it appears. -->
-      <div id="pause-banner" class="pause-banner key-info warn" role="alert" hidden>
-        <span class="glyph" aria-hidden="true">!</span>
-        <div class="pause-body">
-          <p id="pause-reason" class="pause-reason"></p>
-          <div class="pause-actions">
-            <button id="resume-job" class="btn small primary" type="button">I've freed up space — Resume</button>
-            <button id="stop-job" class="btn small" type="button">Stop &amp; download what's done</button>
-          </div>
+      <div id="finished-files" hidden>
+        <h3 id="files-ready" tabindex="-1">Your files</h3>
+        <p id="folder-problem" class="notice warn" role="alert" hidden></p>
+        <div id="folder-line" class="chosen">
+          <p>They are saved on this computer in <span id="folder-name" class="path"></span></p>
+          <button id="open-folder" class="btn" type="button">Open the folder</button>
         </div>
+        <ul id="results" class="results" role="list" aria-labelledby="files-ready"></ul>
+        <p id="batch-cost" class="hint"></p>
+        <details class="more">
+          <summary>What each file is for</summary>
+          <ul>
+            <li id="about-txt"><strong>Text</strong> (.txt): just the text, to use in other programs.</li>
+            <li id="about-html"><strong>Web page</strong> (.html): for reading. It is easy to enlarge, to have read aloud, and to put on a website.</li>
+            <li id="about-pdf"><strong>Searchable PDF</strong> (.pdf): your scan. You can search it for words and copy them, and screen readers can read it.</li>
+            <li id="about-hocr"><strong>hOCR</strong> (.hocr): for library systems. It holds every word and its place on the page. Keep it if you may want to correct the text later: CursBreaker can open it again.</li>
+            <li id="about-alto"><strong>ALTO</strong> (.alto.xml): the same, in the format that some library systems ask for.</li>
+          </ul>
+        </details>
+        <details id="downloads" class="more">
+          <summary>Download copies</summary>
+          <p>There is no need to if this is your own computer: the files are in the folder already.</p>
+          <fieldset class="checks" id="dl-types-fieldset">
+            <legend>Kinds of files</legend>
+            <label><input type="checkbox" id="dl-txt" value="txt" checked /> Text</label>
+            <label><input type="checkbox" id="dl-html" value="html" checked /> Web page</label>
+            <label><input type="checkbox" id="dl-pdf" value="pdf" checked /> Searchable PDF</label>
+            <label><input type="checkbox" id="dl-hocr" value="hocr" checked /> hOCR</label>
+            <label><input type="checkbox" id="dl-alto" value="alto" checked /> ALTO</label>
+          </fieldset>
+          <button id="dl-selected" class="btn" type="button">Download them all in one .zip file</button>
+          <p id="download-note" class="problem" role="alert"></p>
+          <ul id="dl-files" role="list" class="download-list" aria-label="Single files"></ul>
+        </details>
       </div>
-      <p id="token-text" class="muted token-text" role="status" aria-live="polite"></p>
-      <!-- Append-only activity log. role="log" (not a live region) so the whole
-           list isn't re-announced each poll; #activity-live announces just the
-           newest line for screen-reader users. -->
-      <ol id="activity-log" class="activity-log" role="log" aria-label="Activity log" tabindex="0"></ol>
-      <p id="activity-live" class="sr-only" role="status" aria-live="polite"></p>
+      <details class="more">
+        <summary>What has happened, step by step</summary>
+        <p id="batch-usage" class="hint"></p>
+        <ol id="activity-log" class="activity-log" tabindex="0" aria-label="What has happened, step by step"></ol>
+      </details>
     </section>
-
-    <section class="card" id="results-card" aria-labelledby="results-heading" hidden>
-      <div class="card-head">
-        <h2 id="results-heading" tabindex="-1">Results</h2>
-      </div>
-      <!-- Bulk download as one zip instead of saving files one at a time. The
-           type picker only appears when a run produced more than one format
-           (renderResults reveals it and hides the formats that weren't made);
-           with a single format it's just the button. Page images are never
-           included. The streamed zip endpoint can't exhaust memory. -->
-      <div class="download-bar">
-        <fieldset class="dl-types" id="dl-types-fieldset" hidden>
-          <legend>Download by type</legend>
-          <label><input type="checkbox" id="dl-hocr" value="hocr" checked /> hOCR</label>
-          <label><input type="checkbox" id="dl-alto" value="alto" checked /> ALTO</label>
-          <label><input type="checkbox" id="dl-pdf" value="pdf" checked /> Searchable PDF</label>
-          <label><input type="checkbox" id="dl-txt" value="txt" checked /> Text</label>
-        </fieldset>
-        <button id="dl-selected" class="btn small primary" type="button">Download (.zip)</button>
-      </div>
-      <!-- Download problems (e.g. "not enough disk space to build the zip") land
-           here instead of failing silently; role=alert so it's announced. -->
-      <p id="download-note" class="dl-note" role="alert" hidden></p>
-      <p id="results-tokens" class="muted token-text" hidden></p>
-      <div id="results"></div>
-    </section>
-    </div>
   </main>
 
-  <dialog id="modal" class="modal" aria-labelledby="modal-title">
-    <div class="modal-inner">
-      <div class="modal-head">
-        <h2 id="modal-title" class="modal-title"></h2>
-        <button id="modal-close" class="btn small" type="button">Close</button>
+  <!-- ------------------------------ text size and colors ------------------------------ -->
+  <dialog id="display" class="modal" aria-labelledby="display-title">
+    <h2 id="display-title">Text size and colors</h2>
+    <fieldset class="choices">
+      <legend>Text size</legend>
+      <label class="choice"><input type="radio" name="text" value="" /> <span>Normal</span></label>
+      <label class="choice"><input type="radio" name="text" value="large" /> <span class="large">Large</span></label>
+      <label class="choice"><input type="radio" name="text" value="largest" /> <span class="largest">Very large</span></label>
+    </fieldset>
+    <fieldset class="choices">
+      <legend>Colors</legend>
+      <label class="choice"><input type="radio" name="colors" value="" /> <span>The same as this computer</span></label>
+      <label class="choice"><input type="radio" name="colors" value="light" /> <span>Dark text on white</span></label>
+      <label class="choice"><input type="radio" name="colors" value="dark" /> <span>Light text on dark</span></label>
+    </fieldset>
+    <button class="btn primary" type="button" data-close>Done</button>
+  </dialog>
+
+  <!-- ------------------------------ signed in with a ChatGPT plan ------------------------------ -->
+  <dialog id="plan-dialog" class="modal" aria-labelledby="plan-title">
+    <h2 id="plan-title" tabindex="-1">You're using your ChatGPT plan</h2>
+    <p>Every page that ChatGPT reads for CursBreaker counts toward the limits of your plan. When you have reached them, CursBreaker waits, and goes on later.</p>
+    <p>In the settings of ChatGPT you can <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">see how much you have used (in a new tab)</a>.</p>
+    <button class="btn primary" type="button" data-close>Got it</button>
+  </dialog>
+
+  <!-- ------------------------------ advanced settings ------------------------------ -->
+  <dialog id="advanced" class="modal wide" aria-labelledby="advanced-title">
+    <div class="modal-head">
+      <h2 id="advanced-title" tabindex="-1">Advanced settings</h2>
+      <button class="btn primary" type="button" data-close>Done</button>
+    </div>
+    <p>You don't have to change anything here. A change is saved at once, and counts from the next batch on.</p>
+    <p id="advanced-status" class="problem" role="alert"></p>
+
+    <h3>The model that reads handwriting</h3>
+    <p id="model-intro"></p>
+    <fieldset id="models" class="choices">
+      <legend class="sr-only">Model</legend>
+    </fieldset>
+    <p id="model-prices" class="hint"></p>
+
+    <h3>How it reads handwriting</h3>
+    <fieldset class="choices">
+      <legend>How often it reads each page</legend>
+      <label class="choice"><input type="radio" name="mode" value="one_pass" data-setting="mode" />
+        <span><b>Once</b> (recommended)</span></label>
+      <label class="choice"><input type="radio" name="mode" value="two_pass" data-setting="mode" />
+        <span><b>Twice</b>: first for the text, then for the place of every line
+        <span class="hint">It costs about twice as much. In our own tests, only the smallest models read better this way.</span></span></label>
+    </fieldset>
+    <div class="fields">
+      <div class="field">
+        <label for="thinking_level">How long it thinks</label>
+        <select id="thinking_level" data-setting="thinking_level" aria-describedby="thinking-hint">
+          <option value="">As little as it can (recommended)</option>
+          <option value="low">A little</option>
+          <option value="medium">Longer</option>
+          <option value="high">Long</option>
+        </select>
+        <p id="thinking-hint" class="hint">Thinking is charged for, and doesn't seem to help with old handwriting.</p>
       </div>
-      <div class="modal-body"><img id="modal-img" alt="" /></div>
+      <div class="field">
+        <label for="media_resolution">How closely it looks</label>
+        <select id="media_resolution" data-setting="media_resolution" aria-describedby="detail-hint">
+          <option value="low">Roughly</option>
+          <option value="medium">Less closely</option>
+          <option value="high">Closely (recommended)</option>
+          <option value="highest">As closely as it can (ChatGPT only)</option>
+        </select>
+        <p id="detail-hint" class="hint">The more closely, the more it costs. Claude always looks closely.</p>
+      </div>
+      <div class="field">
+        <label for="max_dimension">Longest side of the picture that is sent, in pixels</label>
+        <input type="number" id="max_dimension" data-setting="max_dimension" min="0" max="20000" step="1" aria-describedby="side-hint" />
+        <p id="side-hint" class="hint">2576 is recommended. 0 sends it as large as the scan is, which takes longer.</p>
+      </div>
+      <div class="field">
+        <label for="temperature">Temperature</label>
+        <input type="number" id="temperature" data-setting="temperature" min="0" max="2" step="0.1" aria-describedby="temperature-hint" />
+        <p id="temperature-hint" class="hint">From 0 to 2: how freely it picks its words. Only some Gemini models still go by it.</p>
+      </div>
+    </div>
+
+    <h3>Scans</h3>
+    <label class="choice"><input type="checkbox" data-setting="preprocess" />
+      <span>Turn photos upright, and make faint or grainy ones easier to read</span></label>
+    <div class="fields">
+      <div class="field">
+        <label for="pdf_dpi">Resolution for pages of PDF files, in <abbr title="dots per inch">DPI</abbr></label>
+        <input type="number" id="pdf_dpi" data-setting="pdf_dpi" min="72" max="1200" step="1" aria-describedby="dpi-hint" />
+        <p id="dpi-hint" class="hint">300 is recommended.</p>
+      </div>
+    </div>
+
+    <h3>Print</h3>
+    <fieldset id="print-languages" class="checks">
+      <legend>Languages of the print that this computer reads</legend>
+    </fieldset>
+    <p id="print-languages-hint" class="hint"></p>
+    <label class="choice"><input type="checkbox" data-setting="refine_word_boxes" />
+      <span>Look for printed words on handwritten pages too, to mark their places more exactly
+      <span class="hint">It takes a second or two more for each page, and never changes the text.</span></span></label>
+
+    <h3>Finished files</h3>
+    <fieldset id="outputs" class="checks" aria-describedby="outputs-hint">
+      <legend>Kinds of files to make</legend>
+      <label><input type="checkbox" value="txt" /> Text</label>
+      <label><input type="checkbox" value="html" /> Web page</label>
+      <label><input type="checkbox" value="pdf" /> Searchable PDF</label>
+      <label><input type="checkbox" value="hocr" /> <abbr title="HTML-based Optical Character Recognition">hOCR</abbr></label>
+      <label><input type="checkbox" value="alto" /> <abbr title="Analyzed Layout and Text Object">ALTO</abbr></label>
+    </fieldset>
+    <p id="outputs-hint" class="hint">The web page is for reading: it is easy to enlarge, to have read aloud, and to put on a website. Library systems use hOCR and ALTO to show where a word is on the page.</p>
+    <div class="fields">
+      <div class="field">
+        <label for="results_folder">Folder for finished files</label>
+        <div class="field-row">
+          <input type="text" id="results_folder" data-setting="results_folder" autocomplete="off" spellcheck="false" />
+          <button id="choose-results-folder" class="btn" type="button">Choose&hellip;</button>
+        </div>
+        <p class="hint">Every batch gets a folder of its own in it.</p>
+      </div>
+      <div class="field">
+        <label for="language">Language of the documents</label>
+        <select id="language" data-setting="language" aria-describedby="language-hint"></select>
+        <p id="language-hint" class="hint">Screen readers use it to pronounce the text.</p>
+      </div>
+      <div class="field">
+        <label for="word_confidence">Word confidence in hOCR and ALTO files</label>
+        <input type="number" id="word_confidence" data-setting="word_confidence" min="0" max="100" step="1" aria-describedby="confidence-hint" />
+        <p id="confidence-hint" class="hint">From 0 to 100. Some library systems leave out words with a low number.</p>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="recommended" class="btn" type="button">Put everything back as recommended</button>
+      <button class="btn primary" type="button" data-close>Done</button>
     </div>
   </dialog>
 
-  <!-- In-app folder browser for "add from path": lists folders on this computer
-       (the app runs locally) so the user can pick one instead of copying a path.
-       The chosen folder's files are then read in place, never copied. -->
-  <dialog id="folder-modal" class="modal folder-modal" aria-labelledby="folder-modal-title">
-    <div class="modal-inner">
-      <div class="modal-head">
-        <h2 id="folder-modal-title" class="modal-title">Choose a folder</h2>
-        <button id="folder-cancel" class="btn small" type="button">Cancel</button>
-      </div>
-      <div id="folder-roots" class="folder-roots" aria-label="Drives"></div>
-      <div class="folder-nav">
-        <button id="folder-up" class="btn small" type="button">&uarr; Up</button>
-        <span id="folder-path" class="folder-path" aria-live="polite"></span>
-      </div>
-      <ul id="folder-list" class="folder-list" role="list" aria-label="Sub-folders"></ul>
-      <p id="folder-status" class="folder-status muted" role="status" aria-live="polite"></p>
-      <div class="folder-actions">
-        <button id="folder-use" class="btn primary" type="button">Use this folder</button>
-      </div>
+  <!-- ------------------------------ choosing a folder ------------------------------
+       The browser's own window for this doesn't tell a page where a folder is. Files
+       that are added this way are read where they are, and not copied. -->
+  <dialog id="folder-modal" class="modal" aria-labelledby="folder-title">
+    <h2 id="folder-title" tabindex="-1"></h2>
+    <label for="folder-path">You are looking at this folder. You can also type or paste another one.</label>
+    <div class="field-row">
+      <input type="text" id="folder-path" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="folder-status" />
+      <button id="folder-go" class="btn" type="button">Go there</button>
+    </div>
+    <p id="folder-status" role="status"></p>
+    <div class="actions">
+      <button id="folder-up" class="btn" type="button"><span aria-hidden="true">&uarr;</span> Up to the folder it is in</button>
+      <span id="folder-roots" class="actions"></span>
+    </div>
+    <ul id="folder-list" class="folder-list" role="list" aria-label="Folders in it"></ul>
+    <div class="actions">
+      <button id="folder-use" class="btn primary" type="button">Use this folder</button>
+      <button class="btn" type="button" data-close>Cancel</button>
     </div>
   </dialog>
 
-  <details class="glossary">
-    <summary>Glossary &mdash; what these terms mean (plain language)</summary>
-    <dl class="glossary-body">
-      <dt>Handwriting transcription</dt>
-      <dd>Turning the handwriting in a scanned page into typed, editable text.</dd>
-      <dt><abbr title="optical character recognition">OCR</abbr></dt>
-      <dd>Software that reads text out of an image.</dd>
-      <dt>hOCR</dt>
-      <dd>A file that stores each recognized word and the spot on the page where it sits, so the page becomes searchable.</dd>
-      <dt><abbr title="Analyzed Layout and Text Object">ALTO</abbr> XML</dt>
-      <dd>A library/archive standard file holding the same word positions as hOCR, in a different format.</dd>
-      <dt>Bounding box</dt>
-      <dd>The rectangle marking where a line or word sits on the page.</dd>
-      <dt>API key</dt>
-      <dd>A private code that lets this app use an AI service (Gemini, Claude or OpenAI) on your behalf.</dd>
-      <dt>DPI</dt>
-      <dd>Dots per inch &mdash; how finely a PDF page is turned into an image. Higher is sharper but larger.</dd>
-      <dt>Token</dt>
-      <dd>The unit an AI service counts, and bills, for the text and images it reads and writes.</dd>
-    </dl>
-  </details>
+  <!-- ------------------------------ the correction screen ------------------------------
+       Run by review.js: the scan on one side and, on the other, each line's piece of
+       the scan above its text. The scan is a second way to see and pick lines;
+       everything can be done from the list. -->
+  <dialog id="review" class="review" aria-labelledby="review-title">
+    <div class="review-head">
+      <h2 id="review-title"></h2>
+      <div id="review-turn" class="review-turn">
+        <button id="review-prev" class="btn" type="button">Previous page</button>
+        <select id="review-page" aria-label="Page"></select>
+        <button id="review-next" class="btn" type="button">Next page</button>
+      </div>
+      <span id="review-progress"></span>
+      <button id="review-switch" class="btn review-switch" type="button">Show the whole page</button>
+      <span class="review-saved">
+        <span id="review-saving" aria-hidden="true" hidden>Saving&hellip;</span>
+        <span id="review-status" role="status"></span>
+      </span>
+      <button id="review-close" class="btn primary" type="button">Done</button>
+    </div>
+    <div class="review-body">
+      <div class="review-scan">
+        <p id="review-help" class="review-bar">Type to correct a line. When it is right, press Enter: that marks it checked and goes to the next. Your corrections are saved as you work.</p>
+        <p id="review-draw-help" class="review-bar" hidden>
+          <span>Drag a box around the line's writing, or click two opposite corners. By keyboard: arrow keys move the box, Shift and an arrow key resizes it, Enter keeps it, Escape cancels.</span>
+          <button id="review-draw-cancel" class="btn" type="button">Cancel</button></p>
+        <div id="review-pane" class="review-pane" tabindex="0" role="group" aria-label="Scan of the page" aria-describedby="review-draw-help">
+          <svg id="review-sheet" class="review-sheet"></svg>
+        </div>
+        <div class="review-zoom">
+          <button id="review-zoom-out" class="btn" type="button">Smaller<span class="sr-only"> scan</span></button>
+          <button id="review-zoom-in" class="btn" type="button">Larger<span class="sr-only"> scan</span></button>
+        </div>
+      </div>
+      <div class="review-text">
+        <div class="review-bar"></div>  <!-- where the current line's tools show -->
+        <div class="review-list">
+          <p id="review-problem" class="problem"></p>
+          <div id="review-other" class="notice" hidden>
+            <p id="review-other-note"></p>
+            <button id="review-switch-text" class="btn" type="button"></button>
+          </div>
+          <details id="again" class="more">
+            <summary id="again-title"></summary>
+            <p id="again-note"></p>
+            <button id="again-read" class="btn" type="button">Read it again</button>
+            <p id="again-type-note">Or type the text of this page yourself, or paste it from somewhere else.</p>
+            <button id="again-type" class="btn" type="button">Type or paste the text</button>
+          </details>
+          <div id="own-text" class="own-text" hidden>
+            <label for="own-text-field"><b>Type or paste the text of this page</b></label>
+            <p id="own-text-hint">Start a new line wherever one starts on the page. CursBreaker then puts every word in its place.</p>
+            <textarea id="own-text-field" rows="12" dir="auto" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="own-text-hint own-text-problem"></textarea>
+            <p id="own-text-problem" class="problem" role="alert"></p>
+            <div class="actions">
+              <button id="own-text-save" class="btn primary" type="button">Put it on the page</button>
+              <button id="own-text-now" class="btn" type="button">Start from the text it has now</button>
+              <button id="own-text-cancel" class="btn" type="button">Cancel</button>
+            </div>
+            <details class="more">
+              <summary>Have a chat read the page for you</summary>
+              <p>If you use ChatGPT, Gemini or Claude in your browser, it can read the page there. That takes no key, and nothing on top of what you may pay for it.</p>
+              <ol>
+                <li><a id="own-text-picture" class="btn" download>Save the picture of this page</a></li>
+                <li><button id="own-text-question" class="btn" type="button">Copy the request</button></li>
+                <li>Paste the request into the chat, add the picture, and send them.</li>
+                <li>Copy the answer, and paste it into the field above.</li>
+              </ol>
+            </details>
+          </div>
+          <ol id="review-lines" class="review-lines" role="list" aria-label="Lines of the page"></ol>
+          <button id="review-add" class="btn" type="button">Add a line at the end</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
 
   <footer class="credits" role="contentinfo">
     Created by John O'Connor at
@@ -316,8 +492,13 @@
     Licensed under <abbr title="GNU Affero General Public License">AGPL</abbr>-3.0.
     View the repository on
     <a href="https://github.com/oconnorv/CursBreaker" target="_blank" rel="noopener noreferrer">GitHub</a>.
+    These links open in a new tab.
   </footer>
 
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/common.js?v=1"></script>
+  <script src="/static/settings.js?v=1"></script>
+  <script src="/static/files.js?v=1"></script>
+  <script src="/static/review.js?v=3"></script>
+  <script src="/static/app.js?v=42"></script>
 </body>
 </html>

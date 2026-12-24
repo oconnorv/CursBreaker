@@ -3,11 +3,15 @@
 The staged-files list must stay a single bounded, scrollable panel. When a large
 batch is added (e.g. a whole imaged book, hundreds of pages), it should scroll
 inside a fixed-size box instead of growing an unbounded tower of per-file cards
-that pushes the Transcribe / Estimate buttons and the progress bar far below the
-fold. This mirrors the activity log under the progress bar.
+that pushes the next step, the Transcribe button, far below the fold. This mirrors
+the list of what has happened under the progress bar.
 """
+import re
+
 from fastapi.testclient import TestClient
 
+from cursbreaker.images import SUPPORTED_EXT
+from cursbreaker.pipeline import OUTPUT_FORMATS
 from cursbreaker.server import app
 
 client = TestClient(app)
@@ -47,35 +51,29 @@ def test_staged_rows_are_flat_not_individual_cards():
 def test_remove_button_keeps_its_44px_target_inside_the_box():
     # Regression guard: flattening the rows must not shrink the remove control
     # below the 2.5.5 target size.
-    block = _block(_css(), ".staged .rm {")
+    block = _block(_css(), "\n.rm {")
     assert "min-width: 44px" in block and "min-height: 44px" in block
+    assert "flex: none" in block  # a long file name doesn't squeeze it
 
 
 def test_results_offer_type_filtered_bulk_download():
-    """The Results card exposes the type picker (hOCR / ALTO / PDF / text) inside a
-    fieldset that renderResults reveals only when >1 format was produced, plus the
-    single download action -- so a large job can be fetched by type without two
-    redundant controls."""
-    html = client.get("/").text
-    for box in ('id="dl-hocr"', 'id="dl-alto"', 'id="dl-pdf"', 'id="dl-txt"'):
-        assert box in html, f"missing download checkbox {box}"
+    """Copies can be downloaded by kind, all in one go. What each kind is for is said
+    right there: five files of the same name are a puzzle otherwise."""
+    html, script = client.get("/").text, client.get("/static/app.js").text
+    kinds = re.search(r"const KINDS = \{(.*?)\};", script).group(1)
+    assert set(re.findall(r"(\w+):", kinds)) == set(OUTPUT_FORMATS)
+    for kind in OUTPUT_FORMATS:
+        assert re.search(rf'<input type="checkbox" id="dl-{kind}" value="{kind}" checked />', html)
+        assert re.search(rf'<li id="about-{kind}">', html)
+        # The advanced settings are where to choose which ones are made at all.
+        assert f'<label><input type="checkbox" value="{kind}" />' in html
     assert 'id="dl-types-fieldset"' in html and 'id="dl-selected"' in html
-    assert 'id="zip-link"' not in html  # the separate "Everything" link is gone
-
-
-def test_documents_card_offers_a_local_path_input():
-    """Alongside drag-and-drop upload, the Documents card has a field to stage
-    files already on disk by path (read in place, no copy)."""
-    html = client.get("/").text
-    assert 'id="path-input"' in html and 'id="add-path"' in html
 
 
 def test_disabled_buttons_read_as_inactive():
-    """A disabled button must look inactive, not just be inert. The Estimate
-    button is a plain ``.btn`` (no ``.primary``); without a general
-    ``.btn:disabled`` rule it stayed full-opacity with a pointer cursor while a
-    job ran -- looking clickable but doing nothing. Guard that the dimmed,
-    not-allowed treatment applies to every ``.btn``, not only ``.btn.primary``."""
+    """A disabled button must look inactive, not just be inert. Without a general
+    ``.btn:disabled`` rule, plain buttons stayed full-opacity with a pointer cursor --
+    looking clickable but doing nothing."""
     css = _css()
     block = _block(css, ".btn:disabled {")
     assert "opacity:" in block, "disabled buttons should be dimmed"
@@ -83,51 +81,77 @@ def test_disabled_buttons_read_as_inactive():
     # The hover highlight (a clickable affordance) must not apply while disabled.
     assert ".btn:not(:disabled):hover" in css, "disabled buttons should not get hover styling"
 
-    # The Estimate button really is a plain .btn, so it depends on the rule above.
-    html = client.get("/").text
-    assert '<button id="estimate" class="btn"' in html
-
 
 def test_skip_overlay_control_present_and_hidden_by_default():
-    """The batch-level 'skip our overlay for already-searchable PDFs' control
-    lives in the Documents card and is hidden until the frontend detects such
-    files (revealed by JS via /api/staged-pages text_layers)."""
+    """'Leave the text of PDFs that can be searched already' is only offered once there
+    are such files on the list, which the server finds out in the background."""
     html = client.get("/").text
-    assert '<div id="skip-overlay-wrap" class="skip-overlay" hidden>' in html
+    assert '<label id="skip-overlay-wrap" class="choice" hidden>' in html
     assert 'id="skip-overlay"' in html and 'id="skip-overlay-label"' in html
-    # Hidden by default via CSS as well as the attribute.
-    assert ".skip-overlay[hidden]" in _css()
+    assert '$("skip-overlay-wrap").hidden = ' in client.get("/static/app.js").text
 
 
-def test_clear_batch_button_present_in_actions():
-    """A 'Clear batch' button lets the user wipe the current batch to make room
-    for a new one. It sits in the Documents actions row, hidden until there's
-    something to clear (revealed by JS), and is pushed to the far end so it's not
-    mistaken for a primary action."""
+def test_the_whole_list_can_be_emptied():
+    """One button takes everything off the list to make room for something else. It is
+    hidden while the list is empty, and says what it does."""
     html = client.get("/").text
-    assert 'id="clear-batch"' in html and "Clear batch" in html
-    assert 'hidden' in html.split('id="clear-batch"')[1].split(">")[0]  # hidden attr
-    assert ".clear-batch { margin-left: auto; }" in _css()
+    (button,) = re.findall(r'<button id="unstage"[^>]*>[^<]*</button>', html)
+    assert " hidden>" in button and "Take all of them off the list" in button
 
 
 def test_folder_picker_present():
-    """An in-app 'Browse…' folder picker lets the user pick a folder instead of
-    copy-pasting a path; a native OS dialog can't reveal absolute paths to a web
-    page, so the picker (and its modal) are served by the app itself."""
+    """'Choose a whole folder...' lets the user pick a folder instead of copy-pasting a
+    path; a native OS dialog can't reveal absolute paths to a web page, so the picker
+    (and its window) are served by the app itself. Files in it are read in place, not
+    copied."""
     html = client.get("/").text
-    assert 'id="browse-folder"' in html                 # the Browse… button
+    assert 'id="browse-folder"' in html                 # the button
     assert 'id="folder-modal"' in html                  # the picker dialog
     for el in ('id="folder-list"', 'id="folder-up"', 'id="folder-use"',
-               'id="folder-roots"', 'id="folder-path"'):
+               'id="folder-roots"', 'id="folder-path"', 'id="folder-go"'):
         assert el in html, el
-    # The hint now points at Browse first, not just copy-as-path.
-    assert "to pick a folder" in html
     assert ".folder-list {" in _css()
 
 
 def test_hidden_attribute_is_authoritative():
     """`.btn` sets `display`, which (as an author rule) overrides the UA sheet's
     `[hidden]{display:none}`. Without a global override, hiding a button via
-    `el.hidden = true` -- Clear batch, Cancel -- would leave it on screen. This
+    `el.hidden = true` -- Stop here, Carry on -- would leave it on screen. This
     rule keeps the reset visually correct."""
     assert "[hidden] { display: none !important; }" in _css()
+
+
+def test_finished_files_can_be_chosen_for_correction():
+    """Correcting often happens long after transcribing, and by someone else. All it
+    takes is the scan and its .hocr file, chosen together in one go."""
+    html = client.get("/").text
+    assert 'id="open-finished"' in html
+    chooser = re.search(r'<input[^>]*id="finished-input"[^>]*>', html).group(0)
+    assert " multiple " in chooser
+    accepted = re.search(r'accept="([^"]*)"', chooser).group(1).split(",")
+    assert set(accepted) == SUPPORTED_EXT | {".hocr"}
+
+
+def test_every_element_the_scripts_use_exists():
+    """A script that looks for an element that isn't there stops in the middle, and the
+    page seems dead."""
+    html = client.get("/").text
+    scripts = re.findall(r'<script src="(/static/[\w.-]+)\?v=\d+"></script>', html)
+    assert len(scripts) == 5
+    for name in scripts:
+        js = client.get(name).text
+        used = set(re.findall(r'\$\("([\w-]+)"\)', js))
+        assert len(used) > 10 or name.endswith("common.js"), name
+        for element in used:
+            assert f'id="{element}"' in html + js, f"{element}, in {name}"
+
+
+def test_names_in_the_scripts_do_not_get_in_each_others_way():
+    """The scripts share one space for their names. A second function by the same name
+    would silently take the place of the first."""
+    names = []
+    for script in ("common", "settings", "files", "review", "app"):
+        js = client.get(f"/static/{script}.js").text
+        names += re.findall(r"^(?:async )?(?:function|const|let) (\w+)", js, re.M)
+    assert len(names) > 100
+    assert not {name for name in names if names.count(name) > 1}

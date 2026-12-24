@@ -1,464 +1,359 @@
+/* Sizes are in rem, so that everything follows the text size: the one set in the
+   browser, times the one chosen under "Text size and colors". What changes with the
+   room there is goes by containers, not by the window, for the same reason.
+
+   Text has a contrast of at least 7:1 to what is behind it, in both themes, and
+   outlines and marks at least 3:1. tests/test_accessibility.py works these out. */
 :root {
+  color-scheme: dark;
   --bg: #0f1222;
   --panel: #1a1e35;
   --panel-2: #232845;
-  --text: #e9ecf5;
-  --muted: #bac0d4;       /* secondary text — >=7:1 on panel/panel-2 (AAA 1.4.6) */
-  --accent: #7c5cff;      /* decorative: gradients, borders */
-  --accent-2: #d61e5a;
-  --link: #baabff;        /* link/summary TEXT — >=7:1 on panel/panel-2 (AAA) */
-  --focus: #c9b8ff;       /* high-contrast keyboard focus ring */
-  --ok: #25c281;          /* decorative tints/borders */
-  --err: #ff6b6b;
-  --ok-ink: #6ee7b0;      /* status TEXT on green tint (>=7:1, AAA) */
-  --err-ink: #ffb3b3;     /* status TEXT on red tint (>=7:1, AAA) */
-  --border: rgba(255,255,255,.12);
-  --border-strong: rgba(255,255,255,.24);
-  --shadow: 0 10px 30px rgba(0,0,0,.25);
-  --page-bg: radial-gradient(1200px 600px at 80% -10%, #2a2f55 0%, var(--bg) 55%);
-  --radius: 14px;
+  --text: #eef0f7;
+  --muted: #c6ccde;
+  --link: #c9bcff;
+  --focus: #ffd84d;
+  --line: #8f97b8;        /* around fields, buttons and other things to use */
+  --hairline: #3d4465;    /* only for looks, between things */
+  --primary: #cbbfff;
+  --on-primary: #17123a;
+  --ok-ink: #7deab8;
+  --err-ink: #ffbdbd;
+  --shadow: 0 10px 30px rgba(0, 0, 0, .25);
+  --radius: .75rem;
 }
-
-/* Light / high-contrast theme (opt-in via data-theme="light" on <html>; dark is
-   the default). Same selector specificity as :root, so this must come AFTER it.
-   Tuned for high contrast: near-black text on white, strong dark borders. */
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #eef0f7;
   --panel: #ffffff;
-  --panel-2: #eef1f8;
-  --text: #14172b;        /* ~15:1 on white */
-  --muted: #474e6b;       /* >=7:1 on white/panel (AAA) */
-  --accent: #6a49ff;
-  --accent-2: #c0184b;
-  --link: #4a31c8;        /* dark purple link/summary text (>=8:1 on white) */
-  --focus: #4a31c8;       /* strong focus ring on light */
-  --ok: #1a8f5e;
-  --err: #d33a3a;
-  --ok-ink: #085735;      /* status text on pale-green tint — >=7:1 (AAA) */
-  --err-ink: #8d1e18;     /* status text on pale-red tint — >=7:1 (AAA) */
-  --border: rgba(20,23,43,.16);
-  --border-strong: rgba(20,23,43,.34);
-  --shadow: 0 8px 24px rgba(20,23,43,.12);
-  --page-bg: linear-gradient(180deg, #f7f8fc 0%, var(--bg) 60%);
+  --panel-2: #f1f3f9;
+  --text: #14172b;
+  --muted: #424964;
+  --link: #4129b8;
+  --focus: #4129b8;
+  --line: #666d8a;
+  --hairline: #d3d7e4;
+  --primary: #4129b8;
+  --on-primary: #ffffff;
+  --ok-ink: #07502f;
+  --err-ink: #861a14;
+  --shadow: 0 8px 24px rgba(20, 23, 43, .12);
 }
+
+html { font-size: 112.5%; }
+html[data-text="large"] { font-size: 140%; }
+html[data-text="largest"] { font-size: 175%; }
 
 * { box-sizing: border-box; }
 
-/* Make the HTML `hidden` attribute authoritative. Components like `.btn` set
-   `display`, which (as an author rule) overrides the UA sheet's
-   `[hidden]{display:none}` -- so `el.hidden = true` on a button (e.g. "Clear
-   batch" or "Cancel") would otherwise leave it on screen. `!important` here
-   guarantees a hidden element is actually hidden, whatever its display. */
+/* `hidden` wins over whatever display a rule below sets. */
 [hidden] { display: none !important; }
 
-html { scroll-behavior: smooth; }
-
 body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  background: var(--page-bg);
-  background-attachment: fixed;
-  color: var(--text);
-  min-height: 100vh;
+  margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+  overflow-wrap: anywhere;  /* break a word before it sticks out of a narrow window */
+  font: 1rem/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
+h1, h2, h3, h4 { line-height: 1.3; margin: 0 0 .75rem; }
+h1 { font-size: 1.5rem; margin: 0; }
+h2 { font-size: 1.3rem; }
+h3 { font-size: 1.1rem; margin-top: 1.75rem; }
+h4 { font-size: 1rem; margin-bottom: .25rem; }
+p, li, dd { max-width: 70ch; }
+p { margin: 0 0 .75rem; }
+p:empty { display: none; }
+a { color: var(--link); text-decoration: underline; text-underline-offset: .15em; }
+abbr[title] { text-decoration: underline dotted; text-underline-offset: .15em; cursor: help; }
+fieldset { border: 0; margin: 0 0 1rem; padding: 0; min-width: 0; }
+legend, .field > label, .key-part label { display: block; padding: 0; margin-bottom: .4rem; font-weight: 600; }
+.hint { color: var(--muted); font-size: .9rem; margin-bottom: .5rem; }
+.path { font-weight: 600; }
+.problem { color: var(--err-ink); font-weight: 600; }
 
-/* Keyboard "skip to content" link: off-screen until focused. */
-.skip-link {
-  position: absolute; left: 12px; top: -60px;
-  z-index: 100; padding: 10px 16px; border-radius: 10px;
-  min-height: 44px; display: inline-flex; align-items: center;  /* 2.5.5 target size */
-  background: var(--panel-2); color: var(--text);
-  border: 1px solid var(--link); text-decoration: none;
-  transition: top .15s ease;
-}
-.skip-link:focus { top: 12px; }
-
-/* One strong, consistent focus indicator for every interactive control. */
+/* One way to show where the keyboard is, on everything. */
 :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
-  border-color: transparent;
+  outline: 3px solid var(--focus); outline-offset: 2px;
 }
-/* main is only programmatically focusable (skip-link target) -- no ring needed. */
-main:focus-visible, main:focus { outline: none; }
+/* Headings and the page itself only get the focus so that reading goes on there. */
+:where(main, h2, h3)[tabindex="-1"]:focus { outline: none; }
 
-.topbar { padding: 22px 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.brand { display: flex; align-items: center; gap: 14px; }
-.logo {
-  width: 46px; height: 46px; border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  display: grid; place-items: center; font-weight: 800; letter-spacing: .5px; color: #fff;
-}
-h1 { margin: 0; font-size: 22px; }
-.tagline { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
-
-/* Theme switcher: a segmented control showing BOTH options at once so it's
-   clear what it does. The active segment is highlighted; clicking either side
-   (or arrow-keying within the group) selects that theme. Built from native
-   radios -- visually hidden but focusable -- so grouping + keyboard work for
-   screen readers, with the focus ring routed onto the visible label. */
-.theme-switch {
-  flex: none; display: inline-flex; align-items: stretch;
-  border: 1px solid var(--border-strong); border-radius: 10px;
-  overflow: hidden; background: var(--panel-2);
-}
-.theme-radio { position: absolute; width: 1px; height: 1px; opacity: 0; margin: 0; }
-.theme-radio:focus-visible { outline: none; }   /* ring goes on the label instead */
-.theme-seg {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 7px 14px; min-height: 44px; font-size: 13px;  /* 2.5.5 target size */
-  color: var(--muted); cursor: pointer; user-select: none;
-}
-.theme-seg .seg-icon { font-size: 14px; line-height: 1; }
-.theme-seg + .theme-radio + .theme-seg { border-left: 1px solid var(--border-strong); }
-/* Active segment inverts (text colour as background) -- high contrast in both
-   themes and an unmistakable "selected". */
-.theme-radio:checked + .theme-seg { background: var(--text); color: var(--panel); font-weight: 600; }
-.theme-radio:focus-visible + .theme-seg { outline: 3px solid var(--focus); outline-offset: -3px; }
-
-/* Settings sits BESIDE the working column (upload, estimate, progress, results)
-   wherever the two fit, so the working area starts at the top of its own column
-   instead of below a tall form, and the page uses the side margins.
-
-   The sidebar is a share of the width rather than a fixed 360px: it gives back
-   space as the window narrows and stops at 250px, which keeps the pair side by
-   side on half-screen windows and scaled displays (a 150%-scaled 1440 desktop
-   reports ~960 CSS px -- right at the old breakpoint, which stacked it). Only
-   below 700px, where two columns genuinely stop working, does the page fall
-   back to the original single stack (Settings first). */
-main {
-  max-width: 1160px; margin: 0 auto; padding: 8px 20px 60px;
-  display: grid; grid-template-columns: minmax(250px, 32%) minmax(0, 1fr);
-  align-items: start; gap: 18px;
-}
-.work-col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
-/* Keep the settings/status sidebar in view while the results column scrolls. */
-#settings-card { position: sticky; top: 12px; }
-
-/* A shrunken sidebar can't hold the Advanced pane's two-up fields legibly, so
-   stack them before they get too narrow to read. */
-@media (max-width: 1100px) {
-  #settings-card .grid2 { grid-template-columns: 1fr; }
-}
-
-@media (max-width: 700px) {
-  main { grid-template-columns: 1fr; max-width: 880px; }
-  #settings-card { position: static; }
-}
-
-.card {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 18px;
-  box-shadow: var(--shadow);
-}
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.card-head h2 { margin: 0; font-size: 16px; flex: 1; }
-
-/* Collapsible Settings card: a heading containing a button (the ARIA disclosure
-   pattern) -- a real <h2> for navigation AND a real toggle, which a heading
-   nested inside <summary> doesn't reliably give. */
-.disclosure {
-  display: inline-flex; align-items: center; min-height: 44px;  /* 2.5.5 target size */
-  background: none; border: none; padding: 0; margin: 0;
-  color: inherit; font: inherit; cursor: pointer;
-}
-.disclosure .chev {
-  display: inline-block; width: 0; height: 0;
-  border-top: 5px solid transparent; border-bottom: 5px solid transparent;
-  border-left: 6px solid var(--muted);
-  margin-right: 10px; transition: transform 0.15s;
-}
-#settings-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
-.disclosure:hover .chev { border-left-color: var(--text); }
-#settings-body[hidden] { display: none; }
-
-/* Narrow viewports: drop two-column fields to one and tighten padding */
-@media (max-width: 640px) {
-  .grid2 { grid-template-columns: 1fr; }
-  .card { padding: 14px; }
-  main { padding: 6px 12px 40px; }
-  .topbar { padding: 14px 16px; }
-}
-
-/* Service picker: one row per provider, same rhythm as the other radio groups
-   but with room for each service's one-line caveat to wrap under its name. */
-.provider-choices { display: flex; flex-direction: column; gap: 2px; }
-.provider-choice { margin: 4px 0; line-height: 1.45; }
-
-.field { display: block; margin: 10px 0; }
-.field > span, .field > label, legend { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-fieldset.field { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
-.hint { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
-/* Links inside a hint don't inherit the hint's --muted colour -- the UA gives
-   anchors their own #0000EE/#551A8B (visited), which is ~1.7:1/~1.5:1 on the
-   dark panel. Apply the AAA --link token so both states clear 7:1; as an author
-   rule it also overrides the UA :visited colour, so a clicked link stays legible. */
-.hint a { color: var(--link); text-decoration: underline; }
-
-input[type=text], input[type=password], input[type=number], select, input:not([type]) {
-  width: 100%; padding: 10px 12px; border-radius: 10px;
-  border: 1px solid var(--border-strong); background: var(--panel-2);
-  color: var(--text); font-size: 14px; min-height: 44px;  /* 2.5.5 target size */
-}
-::placeholder { color: var(--muted); opacity: 1; }
-
-/* Input + its buttons on one line, wrapping the buttons underneath once the
-   field would be squeezed below a readable width (a narrow Settings sidebar). */
-.row { display: flex; gap: 8px; flex-wrap: wrap; }
-.row input { flex: 1 1 150px; min-width: 0; }
-.row-btns { display: flex; gap: 8px; flex: none; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.check { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; font-size: 14px; }
-.radio { display: block; margin: 6px 0; font-size: 14px; }
-.advanced { margin-top: 8px; }
-.advanced summary { cursor: pointer; color: var(--link); font-size: 14px;
-  min-height: 44px; padding: 11px 0; box-sizing: border-box; }  /* 2.5.5 target size */
-
-/* "How to get an API key" inline help (collapsed by default, no clutter). */
-.keyhelp-body { margin-top: 8px; font-size: 13px; color: var(--muted); line-height: 1.55; }
-.keyhelp-body p { margin: 8px 0; }
-.keyhelp-body ol { margin: 8px 0; padding-left: 22px; }
-.keyhelp-body li { margin: 5px 0; }
-.keyhelp-body a { color: var(--link); }
-.keyhelp-body code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
-
-/* All pointer targets are at least 44x44 CSS px (WCAG 2.5.5 Target Size,
-   Enhanced/AAA). Buttons centre their label with inline-flex so the taller box
-   stays visually balanced; "small" only trims padding/font, never the hit area. */
-.btn {
-  border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--text);
-  padding: 10px 16px; border-radius: 10px; font-size: 14px; cursor: pointer;
-  text-decoration: none; min-height: 44px; min-width: 44px;
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-}
-.btn:not(:disabled):hover { border-color: var(--link); }
-.btn.small { padding: 8px 14px; font-size: 13px; }  /* keeps the 44px min-height */
-.btn.primary { background: linear-gradient(135deg, var(--accent), #6a49ff); border: none; font-weight: 600; color: #fff; }
-/* Any disabled button (Estimate, Transcribe, …) reads as inactive -- dimmed with
-   a not-allowed cursor and no hover affordance -- so it's clearly not clickable
-   while a job is running. */
-.btn:disabled { opacity: .5; cursor: not-allowed; }
-/* Cancel: hint that it's a "stop" action on hover (not destructive — completed
-   files are kept). */
-#cancel-job:hover { border-color: var(--err-ink); color: var(--err-ink); }
-#cancel-job:disabled { opacity: .6; cursor: default; }
-
-.badge { font-size: 13px; padding: 4px 10px; border-radius: 999px; background: var(--panel-2); color: var(--text); }
-.badge.ok { background: rgba(37,194,129,.16); color: var(--ok-ink); }
-.badge.warn { background: rgba(255,107,107,.16); color: var(--err-ink); }
-/* Pair the coloured states with an icon so "ok" vs "warn" reads by SHAPE, not
-   just the green/red hue -- which red-green colour blindness collapses to nearly
-   the same tone (the badge text already differs, so this is belt-and-braces over
-   WCAG 1.4.1, and it also survives forced-colors mode, which drops the tint).
-   Plain monochrome glyphs (not emoji) so the cue itself carries no colour. */
-.badge.ok::before,
-.badge.warn::before { margin-right: 5px; font-weight: 800; }
-.badge.ok::before { content: "\2713"; }   /* check mark */
-.badge.warn::before { content: "!"; }
-
-.key-info { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border-radius: 10px; font-size: 13.5px;
-  background: rgba(37,194,129,.12); border: 1px solid rgba(37,194,129,.45); color: var(--ok-ink); }
-.key-info[hidden] { display: none; }
-.key-info.warn { background: rgba(255,107,107,.12); border-color: rgba(255,107,107,.5); color: var(--err-ink); }
-.key-info .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
-.key-info .glyph { font-weight: 700; font-size: 15px; line-height: 1; }
-
-/* Disk-full pause: a full-width alert inside the progress card (overrides
-   .key-info's compact inline-flex) with its own Resume / Stop actions, shown
-   while the worker is blocked waiting for the user to free space. */
-.pause-banner { display: flex; width: 100%; box-sizing: border-box; align-items: flex-start; }
-.pause-banner[hidden] { display: none; }
-.pause-banner .pause-body { display: flex; flex-direction: column; gap: 8px; flex: 1; }
-.pause-banner .pause-reason { margin: 0; }
-.pause-banner .pause-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
-
-/* Cost estimate: a neutral box (a dollar figure isn't "success", so it
-   shouldn't read green) laid out top-to-bottom -- the headline cost first, then
-   the supporting detail as bullets. The red `.warn` (errors) still wins by
-   specificity. */
-.estimate-info { display: flex; flex-direction: column; align-items: stretch; gap: 10px;
-  line-height: 1.5; background: var(--panel-2); border-color: var(--border-strong); color: var(--text); }
-/* Short single-line messages (errors, "no token cost") keep the glyph + text on
-   one row inside the column. */
-.estimate-line { display: flex; align-items: flex-start; gap: 8px; }
-.estimate-line .glyph { flex: none; margin-top: 1px; }
-/* Headline: the estimated dollar figure, large, with a small caveat label. */
-.estimate-cost { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
-.estimate-cost-num { font-size: 30px; font-weight: 800; line-height: 1.1; letter-spacing: -.5px; }
-.estimate-cost-label { color: var(--muted); font-size: 13px; }
-.estimate-points { margin: 0; padding-left: 20px; }
-.estimate-points li { margin: 4px 0; }
-.estimate-info a { color: var(--link); text-decoration: underline; }
-.estimate-info.warn a { color: inherit; }
-
-/* Live + total token readouts. */
-.token-text { margin-top: 8px; line-height: 1.5; }
-.token-text[hidden] { display: none; }
-.token-text a { color: var(--link); text-decoration: underline; }
-
-.dropzone {
-  border: 2px dashed var(--border-strong); border-radius: 12px;
-  padding: 26px; text-align: center; transition: border-color .15s, background .15s;
-}
-.dropzone.drag { border-color: var(--link); background: rgba(124,92,255,.10); }
-.dropzone p { margin: 4px 0; }
-
-/* Add-by-path: a labelled field + button under the dropzone for staging files
-   that already live on this machine (read in place, never copied). */
-.path-add { margin-top: 14px; }
-.path-add > label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-.path-add-row { display: flex; gap: 10px; flex-wrap: wrap; }
-.path-input { flex: 1 1 320px; min-width: 0; }
-.muted { color: var(--muted); font-size: 13px; }
-
-/* Staged files render as one bounded, scrollable panel rather than a tower of
-   per-file cards: a large batch (e.g. a whole imaged book) would otherwise push
-   Transcribe / Estimate and the progress bar far below the fold. Same treatment
-   as the activity log under the progress bar -- a fixed-size box that scrolls. */
-.staged {
-  list-style: none; margin: 14px 0 0; padding: 6px;
-  max-height: 260px; overflow-y: auto;
-  background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
-}
-.staged:empty { display: none; }
-/* Flat rows inside the single box, divided by a hairline -- not separate cards. */
-.staged li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 4px 3px 10px; font-size: 14px; }
-.staged li + li { border-top: 1px solid var(--border); }
-.staged .rm {
-  cursor: pointer; color: var(--muted); border: 1px solid transparent; background: none;
-  font-size: 18px; line-height: 1; border-radius: 8px;
-  min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center;
-}
-.staged .rm:hover { color: var(--err-ink); border-color: rgba(255,107,107,.4); }
-
-.actions { margin-top: 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-/* Push "Clear batch" to the far end of the row so it's clearly separated from
-   the primary Transcribe/Estimate actions (and less likely to be hit by mistake). */
-.clear-batch { margin-left: auto; }
-
-/* Bulk-download controls in the Results header: a type picker + actions, wrapping
-   on narrow widths. Native checkboxes keep the user-agent target-size exception. */
-.download-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 4px 0 16px; }
-.dl-types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0; padding: 8px 14px; border: 1px solid var(--border); border-radius: 10px; }
-.dl-types legend { padding: 0 6px; font-size: 13px; color: var(--muted); }
-.dl-types label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
-.dl-types input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
-/* Download problem message (e.g. disk full); sits under the download controls. */
-.dl-note { margin: 0 0 14px; color: var(--err-ink); font-size: 13.5px; line-height: 1.45; }
-.dl-note[hidden] { display: none; }
-
-/* Pre-batch output picker in the Documents card: same compact checkbox row as
-   the Results download-by-type control, so the two read as a pair. */
-.output-formats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 14px 0 0; padding: 8px 14px; border: 1px solid var(--border); border-radius: 10px; }
-.output-formats legend { padding: 0 6px; font-size: 13px; color: var(--muted); }
-.output-formats label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
-.output-formats input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
-
-/* Batch-level "skip our overlay for already-searchable PDFs" toggle. Shown only
-   when such files are detected; reads as a follow-on to the output picker. */
-.skip-overlay { margin: 8px 0 0; }
-.skip-overlay[hidden] { display: none; }
-.skip-overlay label { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; line-height: 1.45; color: var(--muted); cursor: pointer; }
-.skip-overlay input { width: 18px; height: 18px; margin-top: 1px; flex: none; accent-color: var(--accent); cursor: pointer; }
-
-/* Track darker than the card + a strong hairline so the bar's fill clears the
-   3:1 non-text contrast bar against its groove (1.4.11) in both themes. */
-.progress { height: 12px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 999px; overflow: hidden; }
-.progress-bar { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .25s; }
-
-/* Append-only, scrollable activity log under the progress bar. Newest line in
-   full text colour; the rest muted. */
-.activity-log {
-  list-style: none; margin: 10px 0 0; padding: 8px 10px;
-  max-height: 220px; overflow-y: auto;
-  background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px; line-height: 1.55; color: var(--muted);
-}
-.activity-log:empty { display: none; }
-.activity-log li { padding: 1px 0; }
-.activity-log li:last-child { color: var(--text); }
-
-/* Visually hidden but available to assistive tech (newest-line announcer). */
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
 }
-
-.result { background: var(--panel-2); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
-.result h3 { margin: 0 0 4px; font-size: 15px; }
-.result .links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.result .err { color: var(--err-ink); }
-.pill { font-size: 13px; color: var(--muted); }
-
-.credits { max-width: 880px; margin: 8px auto 0; padding: 24px 20px 36px;
-  text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
-.credits a { color: var(--link); text-decoration: underline; }
-.credits a:hover { text-decoration: none; }
-
-/* Inline abbreviation cue: a dotted underline signals the title-expansion is
-   there (WCAG 3.1.4 Abbreviations); the <abbr title> is the actual mechanism. */
-abbr[title] { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
-
-/* Plain-language glossary: supplemental content for the domain jargon, for
-   readers who don't know the terms (supports 3.1.3 Unusual Words and softens
-   3.1.5 Reading Level, which a transcription tool can't fully meet). */
-.glossary { max-width: 880px; margin: 10px auto 0; padding: 0 20px; }
-.glossary > summary { color: var(--link); cursor: pointer; font-size: 14px;
-  min-height: 44px; padding: 11px 0; box-sizing: border-box; }   /* 2.5.5 target size */
-.glossary-body { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
-.glossary-body dt { color: var(--text); font-weight: 600; margin-top: 10px; }
-.glossary-body dd { margin: 2px 0 0; padding: 0; }
-
-/* Preview dialog (native <dialog> -> focus trap, Esc, inert background for free) */
-dialog.modal {
-  border: none; padding: 0; background: transparent; color: var(--text);
-  max-width: 92vw; max-height: 92vh;
+.skip-link {
+  position: absolute; left: .75rem; top: -10rem; z-index: 100;
+  min-height: 44px; display: inline-flex; align-items: center; padding: .5rem 1rem;
+  background: var(--primary); color: var(--on-primary); border-radius: var(--radius);
 }
-dialog.modal::backdrop { background: rgba(0,0,0,.7); }
-.modal-inner { background: var(--panel); border-radius: 12px; max-width: 92vw; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
-.modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.modal-title { margin: 0; font-size: 15px; }
-.modal-body { overflow: auto; padding: 12px; }
-.modal-body img { max-width: 86vw; max-height: 74vh; display: block; }
+.skip-link:focus { top: .75rem; }
 
-/* In-app folder picker (the "Browse…" dialog for add-from-path). Reuses the
-   preview modal's shell (.modal / .modal-inner / .modal-head). */
-.folder-modal .modal-inner { width: 560px; max-width: 92vw; }
-.folder-roots { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 16px 0; }
-.folder-nav { display: flex; align-items: center; gap: 10px; padding: 10px 16px; }
-.folder-path { font-size: 13px; color: var(--muted); word-break: break-all; }
-.folder-list {
-  list-style: none; margin: 0; padding: 4px 8px; overflow-y: auto;
-  min-height: 90px; max-height: 46vh;
-  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+/* ---- things to use: all at least 44 by 44 pixels -------------------------------- */
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  min-height: 44px; min-width: 44px; padding: .5rem 1rem;
+  font: inherit; line-height: 1.3; text-align: center; text-decoration: none; cursor: pointer;
+  color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: var(--radius);
 }
+.btn:not(:disabled):hover { border-color: var(--link); box-shadow: 0 0 0 1px var(--link); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 700; }
+.btn.big { font-size: 1.15rem; padding: .75rem 2rem; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+div.actions { margin-bottom: .75rem; }
+div.actions:not(:has(> :not([hidden]))) { display: none; }
+
+input[type=text], input[type=number], select, textarea {
+  width: 100%; min-height: 44px; padding: .5rem .75rem; font: inherit; line-height: 1.3;
+  color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+::placeholder { color: var(--muted); opacity: 1; }
+[aria-invalid="true"] { border: 2px solid var(--err-ink); }
+input[type=radio], input[type=checkbox] {
+  flex: none; width: 1.3rem; height: 1.3rem; margin: .15rem 0 0; accent-color: var(--primary); cursor: pointer;
+}
+.field-row { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
+.field-row input { flex: 1 1 14rem; width: auto; min-width: 0; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem 1.5rem; margin: 1rem 0; }
+
+/* A radio button or a box to tick, with all of its text to press on. */
+.choice {
+  display: flex; gap: .75rem; min-height: 44px; padding: .6rem .75rem; margin-bottom: .4rem;
+  border: 1px solid transparent; border-radius: var(--radius); cursor: pointer;
+}
+.choice > span { flex: 1; min-width: 0; }
+.choice .hint { display: block; margin: 0; }
+.choice:hover { border-color: var(--line); }
+.choice:has(> input:checked) { background: var(--panel-2); border-color: var(--line); }
+.checks { display: flex; flex-wrap: wrap; gap: 0 1.5rem; }
+.checks label { display: inline-flex; align-items: center; gap: .6rem; min-height: 44px; min-width: 44px; cursor: pointer; }
+.checks input { margin: 0; }
+
+summary { min-height: 44px; padding: .6rem 0; color: var(--link); cursor: pointer; }
+summary:hover { text-decoration: underline; }
+.more { margin-bottom: .5rem; }
+
+/* The small button that takes something off a list. */
+.rm {
+  flex: none; min-width: 44px; min-height: 44px; font-size: 1.4rem; line-height: 1; cursor: pointer;
+  color: var(--muted); background: none; border: 1px solid transparent; border-radius: var(--radius);
+}
+.rm:hover { color: var(--err-ink); border-color: currentColor; }
+
+/* ---- the page --------------------------------------------------------------------- */
+
+.topbar, main, .credits { max-width: 76rem; margin: 0 auto; padding: 1rem; }
+.topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
+.topbar-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+.brand { display: flex; align-items: center; gap: .75rem; min-width: 0; }
+.logo {
+  flex: none; width: 2.6rem; height: 2.6rem; display: grid; place-items: center;
+  border-radius: var(--radius); background: linear-gradient(135deg, #6a49ff, #c0184b); color: #fff; font-weight: 800;
+}
+.tagline { margin: 0; color: var(--muted); font-size: .9rem; }
+
+main { container: page / inline-size; }
+.home, .steps { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
+@container page (min-width: 58rem) {
+  .home { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .glossary { grid-column: 1; }
+}
+.card { background: var(--panel); border: 1px solid var(--hairline); border-radius: var(--radius); box-shadow: var(--shadow); padding: 1.1rem; }
+.card > :last-child { margin-bottom: 0; }
+.card h3:first-child { margin-top: 0; }
+
+/* What was chosen, with the button to change it. */
+.chosen { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.chosen p { margin: 0; flex: 1 1 14rem; }
+/* Good and bad differ by their sign, not only by their color. */
+.state { font-weight: 600; }
+.state.good { color: var(--ok-ink); }
+.state.bad { color: var(--err-ink); }
+.state.good::before, .state.bad::before { margin-right: .5rem; font-weight: 800; }
+.state.good::before { content: "\2713"; }
+.state.bad::before { content: "!"; }
+.notice { padding: .9rem 1rem; margin-bottom: 1rem; background: var(--panel-2); border: 1px solid var(--line); border-left-width: .5rem; border-radius: var(--radius); }
+.notice.warn { border-color: var(--err-ink); }
+.notice :last-child { margin-bottom: 0; }
+
+.key-part { padding: .75rem 0 0 .75rem; margin: .5rem 0 1rem .6rem; border-left: 3px solid var(--line); }
+.key-part li { margin-bottom: .4rem; }
+
+.dropzone { padding: 1rem; margin-bottom: .75rem; border: 2px dashed var(--line); border-radius: var(--radius); }
+.dropzone.drag { border-style: solid; border-color: var(--focus); background: var(--panel-2); }
+.dropzone .hint { margin: 0; }
+
+/* A box that scrolls, so that a thousand files don't push the next step out of sight. */
+.staged {
+  list-style: none; margin: 0 0 .75rem; padding: .25rem .5rem; max-height: 16rem; overflow-y: auto;
+  border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel-2);
+}
+.staged:empty { display: none; }
+.staged li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; max-width: none; }
+.staged li + li { border-top: 1px solid var(--hairline); }
+.staged li span { min-width: 0; }
+
+.price { font-size: 1.05rem; }
+
+.earlier-list { list-style: none; margin: 0 0 .75rem; padding: 0; }
+.earlier-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: .5rem 0; border-bottom: 1px solid var(--hairline); }
+.earlier-list a { font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.earlier-list .hint { grid-column: 1; margin: 0; }
+.earlier-list .rm { grid-column: 2; grid-row: 1 / span 2; }
+
+.glossary dt { font-weight: 700; margin-top: .75rem; }
+.glossary dd { margin: 0; color: var(--muted); }
+
+.credits { text-align: center; color: var(--muted); font-size: .9rem; padding-bottom: 2.5rem; }
+
+/* ---- one batch --------------------------------------------------------------------- */
+
+.batch { max-width: 56rem; margin: 0 auto; }
+.back { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; }
+.batch-state { font-size: 1.15rem; }
+.progress { height: 1.25rem; margin-bottom: 1rem; border: 2px solid var(--line); border-radius: 1rem; background: var(--bg); overflow: hidden; }
+.progress > div { height: 100%; width: 0; background: var(--primary); transition: width .3s; }
+
+.results, .download-list { list-style: none; margin: 1rem 0; padding: 0; }
+.result { padding: .9rem 1rem; margin-bottom: .75rem; max-width: none; background: var(--panel-2); border: 1px solid var(--hairline); border-radius: var(--radius); }
+.download-list a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; margin-right: .75rem; }
+.activity-log {
+  list-style: none; margin: 0; padding: .75rem; max-height: 16rem; overflow-y: auto;
+  font-size: .9rem; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.activity-log:empty { display: none; }
+
+/* ---- windows ------------------------------------------------------------------------- */
+
+.modal {
+  width: min(42rem, 100vw - 1rem); max-width: none; max-height: calc(100dvh - 1rem); padding: 1.25rem; overflow-y: auto;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.modal.wide { width: min(60rem, 100vw - 1rem); }
+.modal::backdrop { background: rgba(0, 0, 0, .7); }
+.modal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: .75rem; }
+.modal-head h2 { margin: 0; }
+.modal .large { font-size: 1.25em; }
+.modal .largest { font-size: 1.55em; }
+.folder-list { list-style: none; margin: 0 0 1rem; padding: 0; max-height: 40vh; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+.folder-list:empty { display: none; }
+.folder-list li { max-width: none; }
 .folder-item {
-  display: block; width: 100%; text-align: left; background: transparent;
-  border: none; color: var(--text); font-size: 14px; padding: 10px;
-  border-radius: 8px; cursor: pointer;
+  display: block; width: 100%; min-height: 44px; padding: .5rem .75rem; font: inherit; text-align: left;
+  color: var(--text); background: none; border: 0; cursor: pointer;
 }
-.folder-item:hover, .folder-item:focus-visible { background: var(--bg); outline: none; }
-.folder-status { margin: 0; padding: 10px 16px; font-size: 13px; }
-.folder-actions { display: flex; justify-content: flex-end; padding: 0 16px 14px; }
+.folder-item:hover { background: var(--panel-2); }
+.folder-item:focus-visible { outline-offset: -3px; }
 
-/* Respect users who prefer less motion. */
+/* ---- the correction screen ------------------------------------------------------------ */
+/* The scan on one side, its lines on the other. Each half scrolls by itself, so that
+   the scan can follow the line that is being worked on. */
+
+html:has(.review[open]) { overflow: hidden; }
+.review {
+  container: review / size;
+  width: 100%; height: 100vh; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; background: var(--panel); color: var(--text);
+}
+.review[open] { display: flex; flex-direction: column; overflow-y: auto; }
+.review-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .5rem 1rem; border-bottom: 1px solid var(--line); }
+.review-head h2 { margin: 0; font-size: 1.1rem; }
+.review-turn { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.review-turn select { width: auto; min-width: 0; max-width: 100%; }
+.review-saved { margin-left: auto; max-width: 40ch; font-size: .9rem; color: var(--muted); }
+.review-switch { display: none; }
+.review-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.review-scan, .review-text { position: relative; min-height: 0; display: flex; flex-direction: column; }
+.review-scan { border-right: 1px solid var(--line); }
+.review-bar {
+  display: flex; align-items: center; gap: .75rem; min-height: 4.2rem; max-width: none; margin: 0; padding: .4rem 1rem;
+  font-size: .9rem; line-height: 1.5; border-bottom: 1px solid var(--hairline);
+}
+.review-pane { flex: 1; min-height: 0; overflow: auto; background: var(--bg); }
+.review-pane:focus-visible { outline-offset: -3px; }
+.review-sheet { display: block; width: 100%; cursor: pointer; }
+.review-sheet.drawing { cursor: crosshair; touch-action: none; }
+.review-zoom { display: flex; justify-content: center; gap: .5rem; padding: .4rem; border-top: 1px solid var(--hairline); }
+.review-list { flex: 1; min-height: 0; overflow-y: auto; padding: .75rem 1rem 40vh; }
+
+/* Marks on the scan. It is paper-coloured in both themes, so these don't follow
+   the theme, and each kind also differs in line style, not only in colour. */
+.review-sheet rect, .strip rect { fill: transparent; stroke: #6a49ff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.review-sheet .checked { stroke: #0b6b45; }
+.review-sheet .doubtful { stroke: #a83200; stroke-width: 2; stroke-dasharray: 7 4; }
+.review-sheet .across { opacity: .3; }
+.review-sheet .current, .review-sheet .drawn { stroke-width: 3; }
+.review-sheet .drawn { fill: rgba(106, 73, 255, .12); }
+.review-sheet .word, .strip .word { stroke: none; fill: #ffd84d; mix-blend-mode: multiply; }  /* like a marker pen */
+
+.review-list details p { margin: 0 0 .5rem; }
+.review-list details > .btn { margin-bottom: 1rem; }
+.own-text textarea { margin-bottom: .5rem; line-height: 1.7; resize: vertical; }
+.own-text li { margin-bottom: .6rem; }
+.review-lines[inert] { opacity: .5; }
+.review-lines { list-style: none; margin: 0 0 .75rem; padding: 0; }
+.review-line { max-width: none; padding: .6rem .75rem; border: 1px solid transparent; border-left: 5px solid transparent; border-radius: var(--radius); }
+.review-line.doubtful { border-left: 5px dashed var(--err-ink); }
+.review-line.current { background: var(--panel-2); border-color: var(--line); }
+.strip { display: block; width: 100%; max-height: 6rem; margin-bottom: .4rem; border-radius: .4rem; cursor: pointer; }
+.review .line-text { font-size: 1.1rem; background: var(--panel); }
+.line-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
+.line-text { flex: 1 1 14rem; }
+.line-checked { display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; cursor: pointer; }
+.line-checked input { margin: 0; }
+/* The current line's tools show in the bar above the list, where they never move or
+   push anything. In the markup they follow the line's text, and so they do when
+   moving with Tab. */
+.line-tools { display: none; }
+.current .line-tools {
+  position: absolute; top: 0; left: 0; right: 0; min-height: 4.2rem; padding: .4rem 1rem;
+  display: flex; align-items: center; gap: .5rem; font-size: .9rem;
+}
+.line-tools .btn { padding-inline: .6rem; }
+.line-number { margin-right: auto; }
+.line-note, .line-removed { margin: .25rem 0 0; font-size: .9rem; color: var(--muted); }
+.line-note b { color: var(--text); }
+.line-note mark { background: none; color: var(--text); font-weight: 700; text-decoration: underline; }
+
+/* Halves too narrow for the tools in one row: they go below the line. */
+@container review (max-width: 78rem) {
+  .review-text > .review-bar { display: none; }
+  .current .line-tools { position: static; min-height: 0; padding: .5rem 0 0; flex-wrap: wrap; }
+}
+/* No room side by side: the scan goes above the lines ... */
+@container review (max-width: 48rem) {
+  .review-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+  .review-scan { border-right: 0; border-bottom: 1px solid var(--line); }
+  .review-scan .review-bar { min-height: 0; }
+  #review-help { display: none; }
+}
+/* ... or, where there isn't enough height for both, one is shown at a time. */
+@container review (max-height: 24rem) or ((max-width: 48rem) and (max-height: 40rem)) {
+  .review-switch { display: inline-flex; }
+  .review-body { display: block; flex: none; }
+  .review-scan, .review-text { height: auto; }
+  .review-scan { display: none; border: 0; }
+  .review-pane { flex: none; max-height: 80vh; min-height: 8rem; }
+  .review-list { flex: none; overflow: visible; }
+  .whole-page .review-scan { display: flex; }
+  .whole-page .review-text { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .review-pane { scroll-behavior: smooth; }
+  .skip-link { transition: top .15s ease; }
+}
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-  *, *::before, *::after {
-    transition-duration: .01ms !important;
-    animation-duration: .01ms !important;
-    animation-iteration-count: 1 !important;
-  }
+  *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 
-/* Windows High Contrast / forced-colors: keep focus + boundaries visible. */
+/* High contrast in Windows, where the computer picks all colors. */
 @media (forced-colors: active) {
-  :where(a, button, summary, input, select, [tabindex]):focus-visible { outline: 3px solid Highlight; }
-  .btn, .card, .dropzone, input, select, fieldset.field, .theme-switch { border: 1px solid CanvasText; }
-  .theme-radio:checked + .theme-seg { background: Highlight; color: HighlightText; }
-  .progress-bar { background: Highlight; }
-  .activity-log { border: 1px solid CanvasText; }
+  :where(a, button, summary, input, select, textarea, [tabindex]):focus-visible { outline-color: Highlight; }
+  .choice:has(> input:checked) { border: 2px solid Highlight; }
+  .progress > div { background: Highlight; }
+  .card, .notice, .modal { border-color: CanvasText; }
 }

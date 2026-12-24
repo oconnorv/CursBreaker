@@ -12,17 +12,16 @@ repositories) ingest CursBreaker output directly -- complementing the hOCR we
 already emit for the IIIF/Islandora world.
 
 We emit one ALTO document per source file with one ``<Page>`` per page,
-mirroring the hOCR builder. Word boxes reuse real engine data when a line
-carries it (Tesseract); otherwise they are synthesized by splitting the line
-box in proportion to word length (the same approach, and the same helper, as
-hOCR), since Gemini returns reliable *line* boxes but not per-word boxes.
+mirroring the hOCR builder and taking word boxes from the same helper. Lines a
+person has corrected or confirmed carry ALTO's standard correction status,
+``CS="true"``, so a repository can tell checked text from raw transcription.
 """
 
 from __future__ import annotations
 
 from lxml import etree
 
-from .hocr import word_boxes_for_line
+from .hocr import split_before, word_boxes_for_line
 from .models import PageResult, PixelBox, TranscribedLine
 
 ALTO_NS = "http://www.loc.gov/standards/alto/ns-v4#"
@@ -85,7 +84,7 @@ def build_alto(
         # common one-image-per-file case this is exact, and for multi-page docs
         # the per-page ordering lives on Page/@PHYSICAL_IMG_NR below.
         src = _sub(desc, "sourceImageInformation")
-        _sub(src, "fileName").text = pages[0].image_name
+        _sub(src, "fileName").text = pages[0].source or pages[0].image_name
     ocrp = _sub(desc, "OCRProcessing", ID="OCR_1")
     step = _sub(ocrp, "ocrProcessingStep")
     _sub(step, "processingStepSettings").text = f"language:{language}"
@@ -121,31 +120,38 @@ def _build_page(layout, page: PageResult, pi: int) -> None:
         WIDTH=page.width,
         HEIGHT=page.height,
     )
-    if not page.lines:
-        return
-    # One TextBlock per page spanning the union of its lines (mirrors hOCR's
-    # single ocr_carea); the geometry stays meaningful for block-level consumers.
-    block = _sub(
-        print_space,
-        "TextBlock",
-        ID=f"block_{pi}_1",
-        **_geom(_union(page.lines, page.width, page.height)),
-    )
-    for li, line in enumerate(page.lines, start=1):
-        line_el = _sub(block, "TextLine", ID=f"line_{pi}_{li}", **_geom(line.box))
-        # Real engine boxes when usable; otherwise (or when those boxes fail the
-        # sanity check) the sanitized proportional split.
-        word_iter = word_boxes_for_line(line)
-        for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
-            if wi > 1:
-                # ALTO marks inter-word whitespace with an explicit <SP/>.
-                _sub(line_el, "SP")
-            conf = max(0, min(100, wconf)) / 100.0
-            _sub(
-                line_el,
-                "String",
-                ID=f"word_{pi}_{li}_{wi}",
-                **_geom(wbox),
-                CONTENT=word_text,
-                WC=f"{conf:.2f}",
-            )
+    line_number = 0
+    # A page set in columns has a TextBlock for each, and so does writing that runs
+    # another way; any other page has a single one (the same blocks as in hOCR).
+    for bi, block in enumerate(split_before(page.lines, lambda line: line.new_block), start=1):
+        block_el = _sub(
+            print_space,
+            "TextBlock",
+            ID=f"block_{pi}_{bi}",
+            **_geom(_union(block, page.width, page.height)),
+        )
+        if block[0].turned:  # counterclockwise, like hOCR's textangle
+            block_el.set("ROTATION", str(block[0].turned))
+        for line in block:
+            line_number += 1
+            _build_line(block_el, line, f"{pi}_{line_number}")
+
+
+def _build_line(block, line: TranscribedLine, number: str) -> None:
+    line_el = _sub(block, "TextLine", ID=f"line_{number}", **_geom(line.box))
+    if line.checked:
+        line_el.set("CS", "true")
+    word_iter = word_boxes_for_line(line)
+    for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
+        if wi > 1:
+            # ALTO marks inter-word whitespace with an explicit <SP/>.
+            _sub(line_el, "SP")
+        conf = max(0, min(100, wconf)) / 100.0
+        _sub(
+            line_el,
+            "String",
+            ID=f"word_{number}_{wi}",
+            **_geom(wbox),
+            CONTENT=word_text,
+            WC=f"{conf:.2f}",
+        )

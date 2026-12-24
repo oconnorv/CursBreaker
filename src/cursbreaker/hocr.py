@@ -5,17 +5,31 @@ contain words (``ocrx_word``). Each element carries a ``title`` attribute whose
 ``bbox x0 y0 x1 y1`` gives its pixel rectangle (origin top-left). Pairing this
 file with the page image makes the text searchable and findable on the page.
 
-Gemini reliably returns *line* boxes; per-word boxes across a dense page are
-not reliable. We therefore synthesize per-word boxes by splitting each line box
-horizontally in proportion to word length, which keeps words individually
-searchable without depending on unreliable per-word detection.
+The AI services return *line* boxes, never reliable word boxes. Word boxes are
+measured from the ink of the page (see ``ink``); where that isn't possible a line
+box is split in proportion to word length, which keeps words individually
+searchable.
 """
 
 from __future__ import annotations
 
+import html
+import re
+import unicodedata
+from collections.abc import Callable
+
+import lxml.html
 from lxml import etree
 
-from .models import PageResult, PixelBox, TranscribedLine
+from .models import (
+    CHECKED_CONFIDENCE,
+    UNSURE_CONFIDENCE,
+    FinishedText,
+    OcrWord,
+    PageResult,
+    PixelBox,
+    TranscribedLine,
+)
 
 XHTML_NS = "http://www.w3.org/1999/xhtml"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
@@ -49,11 +63,33 @@ def normalized_to_pixel(box_2d: list[int], width: int, height: int) -> PixelBox:
     )
 
 
-def split_line_into_words(text: str, box: PixelBox) -> list[tuple[str, PixelBox]]:
-    """Split a line box into per-word boxes proportional to word length."""
+def runs_right_to_left(text: str) -> bool:
+    """True for text in Hebrew, Yiddish, Arabic and the like."""
+    kinds = [unicodedata.bidirectional(c) for c in text if c.isalpha()]
+    return sum(k in ("R", "AL") for k in kinds) * 2 > len(kinds)
+
+
+def split_line_into_words(
+    text: str, box: PixelBox, turned: int = 0
+) -> list[tuple[str, PixelBox]]:
+    """Split a line box into per-word boxes proportional to word length. ``turned``
+    is how far the page has to be turned clockwise to read the line."""
+    if turned:
+        upright = split_line_into_words(text, box.turned(turned))
+        return [(word, b.turned(-turned)) for word, b in upright]
     words = text.split()
     if not words:
         return []
+    if runs_right_to_left(text):  # the first word is at the right
+        flip = box.x0 + box.x1
+        return [
+            (word, PixelBox(x0=flip - b.x1, y0=b.y0, x1=flip - b.x0, y1=b.y1))
+            for word, b in _split_left_to_right(words, box)
+        ]
+    return _split_left_to_right(words, box)
+
+
+def _split_left_to_right(words: list[str], box: PixelBox) -> list[tuple[str, PixelBox]]:
     joined = " ".join(words)
     total = len(joined)
     span = box.x1 - box.x0
@@ -126,16 +162,20 @@ def word_boxes_sane(
 
 
 def word_boxes_for_line(line: TranscribedLine) -> list[tuple[str, PixelBox, int]]:
-    """Per-word ``(text, box, confidence)`` for a line. Uses real engine boxes
-    when the line carries usable ones; otherwise -- or when those boxes fail the
+    """Per-word ``(text, box, confidence)`` for a line. Uses measured boxes when
+    the line carries usable ones; otherwise -- or when those boxes fail the
     sanity check -- falls back to the sanitized proportional split, so a line
     never emits word geometry worse than the synthesized boxes."""
     if line.words and word_boxes_sane([w.box for w in line.words], line.box):
-        return [(w.text, w.box, w.confidence) for w in line.words]
-    return [
-        (text, wbox, line.confidence)
-        for text, wbox in split_line_into_words(line.text, line.box)
-    ]
+        words = [(w.text, w.box, w.confidence) for w in line.words]
+    else:
+        words = [
+            (text, wbox, line.confidence)
+            for text, wbox in split_line_into_words(line.text, line.box, line.turned)
+        ]
+    if line.checked:
+        return [(text, wbox, CHECKED_CONFIDENCE) for text, wbox, _ in words]
+    return [(text, wbox, min(conf, CHECKED_CONFIDENCE - 1)) for text, wbox, conf in words]
 
 
 def _bbox(b: PixelBox) -> str:
@@ -150,6 +190,18 @@ def _union(lines: list[TranscribedLine], width: int, height: int) -> PixelBox:
     x1 = max(l.box.x1 for l in lines)
     y1 = max(l.box.y1 for l in lines)
     return PixelBox(x0=x0, y0=y0, x1=x1, y1=y1)
+
+
+def split_before(
+    lines: list[TranscribedLine], starts: Callable[[TranscribedLine], bool]
+) -> list[list[TranscribedLine]]:
+    """``lines`` in pieces, a new one beginning with every line that ``starts`` one."""
+    pieces: list[list[TranscribedLine]] = []
+    for line in lines:
+        if not pieces or starts(line):
+            pieces.append([])
+        pieces[-1].append(line)
+    return pieces
 
 
 def _q(tag: str) -> str:
@@ -169,22 +221,22 @@ def build_hocr(
     ocr_system: str = "CursBreaker",
     language: str = "en",
 ) -> bytes:
-    html = etree.Element(_q("html"), nsmap={None: XHTML_NS})
-    html.set(f"{{{XML_NS}}}lang", language)
+    root = etree.Element(_q("html"), nsmap={None: XHTML_NS})
+    root.set(f"{{{XML_NS}}}lang", language)
 
-    head = _sub(html, "head")
+    head = _sub(root, "head")
     title = _sub(head, "title")
     title.text = "CursBreaker hOCR"
     _sub(head, "meta", http_equiv="Content-Type", content="text/html; charset=utf-8")
     _sub(head, "meta", name="ocr-system", content=ocr_system)
     _sub(head, "meta", name="ocr-capabilities", content=CAPABILITIES)
 
-    body = _sub(html, "body")
+    body = _sub(root, "body")
     for pi, page in enumerate(pages, start=1):
         _build_page(body, page, pi, language=language)
 
     return etree.tostring(
-        etree.ElementTree(html),
+        etree.ElementTree(root),
         xml_declaration=True,
         encoding="UTF-8",
         pretty_print=True,
@@ -199,49 +251,178 @@ def _build_page(body, page: PageResult, pi: int, *, language: str) -> None:
         **{
             "class": "ocr_page",
             "id": f"page_{pi}",
-            "title": f'image "{page.image_name}"; bbox 0 0 {page.width} {page.height}; ppageno {pi - 1}',
+            "title": f'image "{page.source or page.image_name}"; bbox 0 0 {page.width} {page.height}; ppageno {pi - 1}',
         },
     )
-    union = _union(page.lines, page.width, page.height)
-    carea = _sub(
-        page_div,
-        "div",
-        **{"class": "ocr_carea", "id": f"block_{pi}_1", "title": _bbox(union)},
-    )
-    par = _sub(
-        carea,
-        "p",
-        **{
-            "class": "ocr_par",
-            "id": f"par_{pi}_1",
-            "title": f"{_bbox(union)}; lang {language}",
-        },
-    )
-    for li, line in enumerate(page.lines, start=1):
-        # Approximate baseline ~20 % above the line's bottom edge (typical
-        # descender depth). hOCR baseline offset is measured upward from the
-        # bbox bottom and written as a negative number.
-        descender = max(1, line.box.height() // 5)
-        line_span = _sub(
-            par,
-            "span",
+    par_number = line_number = 0
+    blocks = split_before(page.lines, lambda line: line.new_block)
+    for block_number, block in enumerate(blocks or [[]], start=1):
+        carea = _sub(
+            page_div,
+            "div",
             **{
-                "class": "ocr_line",
-                "id": f"line_{pi}_{li}",
-                "title": f"{_bbox(line.box)}; baseline 0 -{descender}; lang {language}",
+                "class": "ocr_carea",
+                "id": f"block_{pi}_{block_number}",
+                "title": _bbox(_union(block, page.width, page.height)),
             },
         )
-        # Real engine boxes when usable; otherwise (or when those boxes fail the
-        # sanity check) the sanitized proportional split.
-        word_iter = word_boxes_for_line(line)
-        for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
-            w = _sub(
-                line_span,
-                "span",
+        for paragraph in split_before(block, lambda line: line.new_paragraph):
+            par_number += 1
+            par = _sub(
+                carea,
+                "p",
                 **{
-                    "class": "ocrx_word",
-                    "id": f"word_{pi}_{li}_{wi}",
-                    "title": f"{_bbox(wbox)}; x_wconf {wconf}",
+                    "class": "ocr_par",
+                    "id": f"par_{pi}_{par_number}",
+                    "title": f"{_bbox(_union(paragraph, page.width, page.height))}; lang {language}",
                 },
             )
-            w.text = word_text
+            for line in paragraph:
+                line_number += 1
+                _build_line(par, line, f"{pi}_{line_number}", language=language)
+
+
+def _build_line(par, line: TranscribedLine, number: str, *, language: str) -> None:
+    # Approximate baseline ~20 % above the line's bottom edge (typical
+    # descender depth). hOCR baseline offset is measured upward from the
+    # bbox bottom and written as a negative number. Lines that run up or down the
+    # page have their direction there instead, as Tesseract writes it.
+    descender = max(1, line.box.height() // 5)
+    direction = f"textangle {line.turned}" if line.turned else f"baseline 0 -{descender}"
+    line_span = _sub(
+        par,
+        "span",
+        **{
+            "class": "ocr_line",
+            "id": f"line_{number}",
+            "title": f"{_bbox(line.box)}; {direction}; lang {language}"
+            + ("; x_not_in_text 1" if line.is_extra and not line.checked else ""),
+        },
+    )
+    word_iter = word_boxes_for_line(line)
+    for wi, (word_text, wbox, wconf) in enumerate(word_iter, start=1):
+        w = _sub(
+            line_span,
+            "span",
+            **{
+                "class": "ocrx_word",
+                "id": f"word_{number}_{wi}",
+                "title": f"{_bbox(wbox)}; x_wconf {wconf}",
+            },
+        )
+        w.text = word_text
+
+
+# ---- reading hOCR back --------------------------------------------------------
+_LINE_CLASSES = (
+    "ocr_line", "ocrx_line", "ocr_header", "ocr_footer", "ocr_caption", "ocr_textfloat",
+)
+
+
+def read_hocr(data: bytes) -> FinishedText:
+    """Read an hOCR file, ours or another program's, so that it can be corrected.
+    Raises ``ValueError`` if it has no pages."""
+    # XML itself doesn't know HTML's names for characters, like &nbsp;.
+    data = re.sub(
+        rb"&(?!(?:amp|lt|gt|quot|apos);)[A-Za-z0-9]+;",
+        lambda name: html.unescape(name[0].decode()).encode("ascii", "xmlcharrefreplace"),
+        data,
+    )
+    try:
+        root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
+    except etree.XMLSyntaxError:  # plain HTML
+        try:
+            root = lxml.html.fromstring(data, parser=lxml.html.HTMLParser(encoding="utf-8"))
+        except (etree.ParserError, etree.XMLSyntaxError) as exc:
+            raise ValueError("it isn't an hOCR file") from exc
+    system = "".join(root.xpath('//*[local-name()="meta"][@name="ocr-system"]/@content')[:1])
+    pages = [_read_page(el) for el in _with_class(root, "ocr_page")]
+    if not pages:
+        raise ValueError("it has no pages")
+    # In our own files, the confidence also says what a person has checked and, for
+    # handwriting, which positions are guesses.
+    ours = "CursBreaker" in system
+    handwriting = system.startswith("CursBreaker (") and "(text)" not in system
+    for line in (line for page in pages for line in page.lines if line.words):
+        sure = [word.confidence for word in line.words]
+        line.checked = ours and min(sure) == CHECKED_CONFIDENCE
+        line.position_estimated |= handwriting and max(sure) <= UNSURE_CONFIDENCE
+    for page in pages:
+        page.plain_text = page.text_from_lines()
+    if not ours:
+        system = f"{system or 'unknown'}; corrected in CursBreaker"
+    return FinishedText(ocr_system=system, pages=pages)
+
+
+def _read_page(page_el) -> PageResult:
+    corners = _property(page_el, "bbox")
+    if len(corners) != 4 or corners[2] <= 0 or corners[3] <= 0:
+        raise ValueError("it doesn't say how large its pages are")
+    width, height = round(corners[2]), round(corners[3])
+    lines: list[TranscribedLine] = []
+    paragraph = block = None
+    for el in _with_class(page_el, *_LINE_CLASSES):
+        if _with_class(el, *_LINE_CLASSES):
+            continue  # a block that holds lines
+        words = [w for w in _with_class(el, "ocrx_word") if _text(w)]
+        text = " ".join(map(_text, words)) or _text(el)
+        if not text:
+            continue
+        line = TranscribedLine(text=text, box=PixelBox(x0=0, y0=0, x1=width, y1=height))
+        corners = _property(el, "bbox")
+        if len(corners) == 4:
+            line.box = box_on_page(corners, width, height)
+        else:
+            line.position_estimated = True
+        line.turned = round(sum(_property(el, "textangle")[:1]) / 90) * 90 % 360
+        if words and all(len(_property(w, "bbox")) == 4 for w in words):
+            line.words = [
+                OcrWord(text=part, box=part_box, confidence=round(sure))
+                for w in words
+                for sure in _property(w, "x_wconf")[:1] or [line.confidence]
+                for part, part_box in split_line_into_words(
+                    _text(w), box_on_page(_property(w, "bbox"), width, height), line.turned
+                )
+            ]
+        line.is_extra = bool(_property(el, "x_not_in_text"))
+        before = paragraph, block
+        paragraph = _around(el, "ocr_par", paragraph)
+        block = _around(el, "ocr_carea", block)
+        line.new_paragraph = bool(lines) and paragraph is not before[0]
+        line.new_block = bool(lines) and (
+            block is not before[1] or line.turned != lines[-1].turned
+        )
+        lines.append(line)
+    return PageResult(image_name="", width=width, height=height, lines=lines, plain_text="")
+
+
+def _with_class(el, *names: str) -> list:
+    """The elements inside ``el`` that have one of these classes."""
+    has = " or ".join(
+        f'contains(concat(" ", normalize-space(@class), " "), " {name} ")' for name in names
+    )
+    return el.xpath(f".//*[{has}]")
+
+
+def _around(el, name: str, otherwise):
+    """The nearest element of this class that ``el`` is in, if there is one."""
+    return next(iter(el.xpath(f'ancestor::*[contains(@class, "{name}")][1]')), otherwise)
+
+
+def _text(el) -> str:
+    return " ".join("".join(el.itertext()).split())
+
+
+def _property(el, name: str) -> list[float]:
+    """The numbers of one property in an hOCR title, as in ``bbox 10 20 30 40``."""
+    match = re.search(rf"(?:^|;)\s*{name}((?:\s+-?[\d.]+)+)", el.get("title", ""))
+    return [float(n) for n in match.group(1).split()] if match else []
+
+
+def box_on_page(corners, width: int, height: int) -> PixelBox:
+    """A box from two opposite corners, kept on the page and never empty."""
+    x0, y0, x1, y1 = (round(c) for c in corners)
+    x0, x1 = sorted((_clamp(x0, 0, width), _clamp(x1, 0, width)))
+    y0, y1 = sorted((_clamp(y0, 0, height), _clamp(y1, 0, height)))
+    x0, y0 = min(x0, max(0, width - 2)), min(y0, max(0, height - 2))
+    return PixelBox(x0=x0, y0=y0, x1=max(x1, x0 + 2), y1=max(y1, y0 + 2))

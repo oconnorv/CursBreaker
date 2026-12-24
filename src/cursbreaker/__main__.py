@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import http.client
+import json
 import socket
 import threading
 import time
 import webbrowser
+from urllib.parse import urlsplit
 
 
 def _wait_until_serving(host: str, port: int, timeout: float = 30.0) -> bool:
@@ -23,6 +26,27 @@ def _wait_until_serving(host: str, port: int, timeout: float = 30.0) -> bool:
         except OSError:
             time.sleep(0.2)
     return False
+
+
+_ANSWER_WITHIN = 10.0  # seconds a running CursBreaker may take, in the middle of a page
+
+
+def _already_running(url: str) -> bool:
+    """True if a CursBreaker is already serving at ``url`` -- someone has opened
+    the app a second time."""
+    # Not urllib, which would ask the network's proxy for this computer's address.
+    connection = http.client.HTTPConnection(urlsplit(url).netloc, timeout=0.5)
+    try:
+        connection.connect()  # accepted at once, however busy the program is
+        connection.sock.settimeout(_ANSWER_WITHIN)
+        connection.request("GET", "/openapi.json")
+        return json.load(connection.getresponse())["info"]["title"] == "CursBreaker"
+    except TimeoutError:
+        return connection.sock is not None  # it is there, but too busy to answer
+    except Exception:
+        return False
+    finally:
+        connection.close()
 
 
 def _open_browser_when_ready(url: str, host: str, port: int) -> None:
@@ -56,23 +80,26 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    import uvicorn
-    from copy import deepcopy
-
-    from .server import (
-        install_access_log_filter,
-        start_autoshutdown,
-        sweep_stale_workspaces,
-    )
-
-    # Reclaim disk from any earlier run that exited without cleaning up: a crash
-    # or OS kill leaves its temp workspace (copied uploads + outputs) behind.
-    sweep_stale_workspaces()
-
     # A bind-all host isn't browseable; point the tab (and the printed URL) at
     # loopback instead.
     browse_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     url = f"http://{browse_host}:{args.port}/"
+
+    # Opened twice? Show the one that's running. A second one couldn't use the port.
+    if _already_running(url):
+        print(f"CursBreaker is already running at {url}")
+        if not args.no_browser:
+            _open_browser_when_ready(url, browse_host, args.port)
+        return
+
+    import uvicorn
+    from copy import deepcopy
+
+    from .jobs import open_workspace
+    from .server import install_access_log_filter, start_autoshutdown
+
+    open_workspace(url, _already_running)
+
     if not args.no_browser:
         threading.Thread(
             target=_open_browser_when_ready,

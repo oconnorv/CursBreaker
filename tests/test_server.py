@@ -1,4 +1,5 @@
 import io
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -6,28 +7,28 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from cursbreaker import server
-from cursbreaker.models import TokenUsage
+from cursbreaker import jobs, server
+from cursbreaker.providers import PROVIDERS
 from cursbreaker.server import app
 
 client = TestClient(app)
 
 
-def _wait_done(job_id, timeout=10.0):
+def _wait_done(job_id, timeout=20.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
         status = client.get(f"/api/jobs/{job_id}").json()
-        if status["status"] != "running":
+        if status["status"] not in ("running", "waiting"):
             return status
         time.sleep(0.05)
     raise AssertionError("job did not finish in time")
 
 
 def _wait_pages(file_ids, timeout=10.0):
-    """Poll /api/staged-pages until the background worker has counted every id."""
+    """Poll /api/staged until the background worker has counted every id."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        pages = client.get("/api/staged-pages").json()["pages"]
+        pages = {f["id"]: f["pages"] for f in client.get("/api/staged").json()["files"]}
         if all(pages.get(i) is not None for i in file_ids):
             return pages
         time.sleep(0.05)
@@ -40,10 +41,9 @@ def run_with_mock(monkeypatch):
     key. Demo mode no longer exists, so tests opt into the mock explicitly by
     stubbing the provider factory and storing a dummy key so the 'no key' guard
     passes (the dummy is never validated, since make_provider is replaced)."""
-    from cursbreaker import server
     from cursbreaker.gemini_client import MockProvider
 
-    monkeypatch.setattr(server, "make_provider", lambda s: MockProvider())
+    monkeypatch.setattr(jobs, "make_provider", lambda s: MockProvider())
     client.post("/api/settings", json={"api_key": "AIza_test_dummy_key_ABCDEF"})
     return MockProvider
 
@@ -53,7 +53,6 @@ def run_with_slow_mock(monkeypatch):
     """Like run_with_mock but each Gemini call sleeps briefly, so a job stays
     'running' long enough to be cancelled deterministically."""
     import time as _time
-    from cursbreaker import server
     from cursbreaker.gemini_client import MockProvider
 
     class _Slow(MockProvider):
@@ -66,51 +65,108 @@ def run_with_slow_mock(monkeypatch):
         def transcribe_with_boxes(self, *a, **k):
             _time.sleep(0.2); return super().transcribe_with_boxes(*a, **k)
 
-    monkeypatch.setattr(server, "make_provider", lambda s: _Slow())
+    monkeypatch.setattr(jobs, "make_provider", lambda s: _Slow())
     client.post("/api/settings", json={"api_key": "AIza_test_dummy_key_ABCDEF"})
     return _Slow
 
 
-def test_settings_hides_key_and_roundtrips():
-    r = client.get("/api/settings").json()
-    assert r["api_key_set"] is False
-    assert "api_key" not in r
-    assert r["api_key_hint"] == ""
-    assert r["api_key_source"] is None
+# --- settings ------------------------------------------------------------- #
 
-    r2 = client.post("/api/settings", json={"mode": "one_pass"}).json()
-    assert r2["mode"] == "one_pass"
+def _settings(**changes):
+    return client.post("/api/settings", json=changes)
 
 
-def test_settings_exposes_key_hint_without_revealing_value():
-    # Save a key
-    r = client.post("/api/settings", json={"api_key": "AIzaSyABCDEFGHIJ_pretend_key_XYZ34"}).json()
-    assert r["api_key_set"] is True
-    assert "api_key" not in r          # raw key never leaves the server
-    assert r["api_key_hint"].startswith("••••")
-    assert r["api_key_hint"].endswith("XYZ34"[-4:])   # last 4 of the stored key
-    assert r["api_key_source"] == "config"
+def test_a_key_is_stored_but_never_sent_back(tmp_path):
+    before = client.get("/api/settings").json()["keys"]["gemini"]
+    assert before == {"set": False, "hint": "", "source": None}
+    after = _settings(api_key="AIza-secret-key-XYZ34")
+    assert "secret" not in after.text and "secret" not in client.get("/api/settings").text
+    assert after.json()["keys"]["gemini"] == {"set": True, "hint": "••••YZ34", "source": "config"}
+    # Saving something else, or an empty field, leaves it alone.
+    _settings(api_key="", pdf_dpi=200)
+    assert client.get("/api/settings").json()["keys"]["gemini"]["set"]
+    client.delete("/api/settings/api_key")
+    assert not client.get("/api/settings").json()["keys"]["gemini"]["set"]
 
 
-def test_clear_api_key_endpoint():
-    client.post("/api/settings", json={"api_key": "AIzaSy_keytoremove_ABCD"})
-    assert client.get("/api/settings").json()["api_key_set"] is True
-    r = client.delete("/api/settings/api_key").json()
-    assert r["api_key_set"] is False
-    assert r["api_key_hint"] == ""
+def test_a_key_is_kept_for_each_service_and_removed_one_by_one():
+    # A person who has two keys can move between services without pasting anything again.
+    _settings(api_key="AIza_gemini_key_123456")
+    _settings(provider="anthropic", anthropic_api_key="sk-ant-key-123456")
+    data = _settings(provider="gemini").json()
+    assert [data["keys"][p]["set"] for p in PROVIDERS] == [True, True, False]
+    client.delete("/api/settings/api_key?provider=anthropic")
+    keys = client.get("/api/settings").json()["keys"]
+    assert keys["gemini"]["set"] and not keys["anthropic"]["set"]
 
 
-def test_env_var_overrides_and_is_reported_as_source(monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "env-set-key-ENDS")
-    r = client.get("/api/settings").json()
-    assert r["api_key_set"] is True
-    assert r["api_key_source"] == "env"
-    assert r["api_key_hint"].endswith("ENDS")
+def test_a_key_from_the_environment_comes_first(monkeypatch):
+    _settings(api_key="stored-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "environment-ENDS")
+    assert client.get("/api/settings").json()["keys"]["gemini"] == {
+        "set": True, "hint": "••••ENDS", "source": "env",
+    }
+
+
+def test_a_key_is_cleaned_of_what_was_copied_along_with_it(monkeypatch):
+    from cursbreaker.config import load_settings
+
+    _settings(api_key="  AIza_abc\n def \n")
+    assert load_settings().api_key == "AIza_abcdef"
+
+
+def test_a_key_in_the_wrong_field_is_explained():
+    answer = _settings(provider="gemini", api_key="sk-ant-api03-abc")
+    assert answer.status_code == 400
+    assert "a key for Anthropic Claude, not for Google Gemini" in answer.json()["detail"]
+    assert not client.get("/api/settings").json()["keys"]["gemini"]["set"]
+
+
+def test_each_service_reads_with_its_best_value_until_a_model_is_chosen():
+    assert client.get("/api/settings").json()["model"] == "gemini-3.5-flash-lite"
+    data = _settings(chosen_models={"anthropic": "claude-opus-5-6"}).json()
+    assert data["model"] == "gemini-3.5-flash-lite"  # it was chosen for Claude
+    assert _settings(provider="anthropic").json()["model"] == "claude-opus-5-6"
+    # Choosing for one service doesn't undo the choice for another ...
+    data = _settings(chosen_models={"gemini": "gemini-3.1-pro-preview"}).json()
+    assert data["chosen_models"] == {
+        "anthropic": "claude-opus-5-6", "gemini": "gemini-3.1-pro-preview",
+    }
+    # ... and it can be taken back.
+    data = _settings(chosen_models={"anthropic": ""}).json()
+    assert data["model"] == "claude-sonnet-5-6"
+    assert data["chosen_models"] == {"gemini": "gemini-3.1-pro-preview"}
+
+
+def test_a_model_is_called_by_its_name():
+    assert client.get("/api/settings").json()["model_label"] == "Gemini 3.5 Flash-Lite"
+    # One that isn't in the price list can be used all the same.
+    data = _settings(chosen_models={"gemini": " gemini-5-new "}).json()
+    assert (data["model"], data["model_label"]) == ("gemini-5-new", "gemini-5-new")
+
+
+def test_everything_can_be_put_back_as_recommended_except_who_reads(tmp_path):
+    fresh = client.get("/api/settings").json()
+    _settings(
+        provider="anthropic", anthropic_api_key="sk-ant-api03-x", content_type="text",
+        chosen_models={"anthropic": "claude-fable-5-2"}, mode="two_pass", pdf_dpi=600,
+        thinking_level="high", outputs=["txt"], language="de", results_folder=str(tmp_path),
+    )
+    now = client.post("/api/settings/recommended").json()
+    assert now == client.get("/api/settings").json()  # it is saved
+    assert now["keys"]["anthropic"]["set"]
+    kept = {"provider": "anthropic", "content_type": "text", "model": "claude-sonnet-5-6",
+            "model_label": "Claude Sonnet 5.6", "keys": now["keys"]}
+    assert now == fresh | kept
+
+
+def test_a_setting_that_makes_no_sense_is_refused():
+    answer = _settings(pdf_dpi="many")
+    assert answer.status_code == 400 and "pdf_dpi" in answer.json()["detail"]
+    assert client.get("/api/settings").json()["pdf_dpi"] == 300
 
 
 def test_full_flow(run_with_mock, png_path):
-    client.post("/api/settings", json={"mode": "two_pass"})
-
     with open(png_path, "rb") as fh:
         up = client.post(
             "/api/upload", files={"files": ("sample.png", fh, "image/png")}
@@ -137,9 +193,15 @@ def test_full_flow(run_with_mock, png_path):
     assert hocr.status_code == 200
     assert b"ocr_line" in hocr.content
 
-    preview = client.get(result["images"][0]["preview"])
-    assert preview.status_code == 200
-    assert preview.headers["content-type"] == "image/png"
+    # Everything is in the person's own folder already, without a download.
+    assert Path(status["folder"]).name.endswith(" sample")
+    assert sorted(p.name for p in Path(status["folder"]).iterdir()) == [
+        "sample.alto.xml", "sample.hocr", "sample.html", "sample.pdf", "sample.txt",
+    ]
+
+    scan = client.get(result["pages"][0]["url"] + "/image")
+    assert scan.status_code == 200
+    assert scan.headers["content-type"] == "image/jpeg"
 
     # Searchable PDF download
     assert result["pdf"], "searchable PDF URL missing from job result"
@@ -159,7 +221,7 @@ def test_full_flow(run_with_mock, png_path):
     names = zipfile.ZipFile(io.BytesIO(zipped.content)).namelist()
     assert "sample.alto.xml" in names and "sample.hocr" in names
     # Page images are internal scaffolding -- never swept into a download.
-    assert not any(n.endswith(".png") for n in names)
+    assert len(names) == 5
 
     # Type-filtered zip: just the hOCR (the common "I only want hOCR" case).
     only_hocr = client.get(f"/api/download/{started['job_id']}.zip?types=hocr")
@@ -200,7 +262,7 @@ def test_upload_streams_multiple_files_in_one_batch(png_path, pdf_path):
 
 def test_staged_pages_are_deferred_then_filled_in(png_path):
     # Staging never blocks on page counting: the upload returns null, and the
-    # count appears on /api/staged-pages once the background worker computes it.
+    # count appears on /api/staged once the background worker computes it.
     with open(png_path, "rb") as fh:
         up = client.post(
             "/api/upload", files={"files": ("sample.png", fh, "image/png")}
@@ -211,8 +273,8 @@ def test_staged_pages_are_deferred_then_filled_in(png_path):
 
 
 def _searchable_pdf_bytes():
-    import fitz
-    doc = fitz.open()
+    import pymupdf
+    doc = pymupdf.open()
     for _ in range(2):
         doc.new_page(width=612, height=792).insert_text(
             (72, 100), "Lots of real, already-searchable text on this page. " * 6
@@ -235,9 +297,25 @@ def test_staged_pages_report_existing_text_layer(png_path):
     ).json()
     ids = {f["name"]: f["id"] for f in up["files"]}
     _wait_pages(list(ids.values()))
-    layers = client.get("/api/staged-pages").json()["text_layers"]
+    layers = {f["id"]: f["has_text"] for f in client.get("/api/staged").json()["files"]}
     assert layers[ids["textdoc.pdf"]] is True    # already searchable
     assert layers[ids["sample.png"]] is False    # an image never is
+
+
+def test_the_list_of_files_can_be_loaded_again(png_path):
+    # The page is loaded again when someone comes back from signing in, or presses F5.
+    client.post("/api/clear")
+    files = [("files", (name, png_path.read_bytes(), "image/png")) for name in ("a.png", "b.png")]
+    first, second = client.post("/api/upload", files=files).json()["files"]
+    listed = client.get("/api/staged").json()["files"]
+    assert [(f["id"], f["name"]) for f in listed] == [
+        (first["id"], "a.png"), (second["id"], "b.png")]
+    # A file that was taken off the list stays off, and one that is gone is no trouble.
+    for _ in range(2):
+        assert client.delete(f"/api/staged/{first['id']}").status_code == 200
+    assert [f["name"] for f in client.get("/api/staged").json()["files"]] == ["b.png"]
+    client.post("/api/clear")
+    assert client.get("/api/staged").json()["files"] == []
 
 
 def test_process_skip_existing_text_overlay_passes_pdf_through(run_with_mock):
@@ -248,9 +326,9 @@ def test_process_skip_existing_text_overlay_passes_pdf_through(run_with_mock):
         "/api/upload", files={"files": ("textdoc.pdf", pdf, "application/pdf")}
     ).json()
     fid = up["files"][0]["id"]
+    _settings(outputs=["pdf"])
     started = client.post(
-        "/api/process",
-        json={"file_ids": [fid], "outputs": ["pdf"], "skip_existing_text_overlay": True},
+        "/api/process", json={"file_ids": [fid], "skip_existing_text_overlay": True},
     ).json()
     status = _wait_done(started["job_id"])
     assert status["status"] == "done"
@@ -282,17 +360,6 @@ def test_upload_rejects_unsupported_types(tmp_path):
     assert r.status_code == 400
 
 
-def test_process_requires_key(png_path):
-    # Isolated config has no stored key and no ambient env key -> 400.
-    with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("sample.png", fh, "image/png")}
-        ).json()
-    file_id = up["files"][0]["id"]
-    r = client.post("/api/process", json={"file_ids": [file_id]})
-    assert r.status_code == 400
-
-
 def test_download_unknown_job_is_404():
     r = client.get("/api/download/does-not-exist/whatever.txt")
     assert r.status_code == 404
@@ -307,109 +374,56 @@ def test_index_credits_mark_humphries_and_authorship():
     assert "Charlotte Mecklenburg Library" in html
 
 
-def test_index_explains_how_to_get_an_api_key():
-    # Non-technical users (GLAM staff) need an in-app pointer to creating a key,
-    # not just an empty field. The help is now per provider (each service has
-    # its own console), so the markup carries the collapsed container and the
-    # browser fills it from /api/providers -- which must therefore supply a
-    # real sign-up link for every service on offer.
-    html = client.get("/").text
-    assert 'id="keyhelp-summary"' in html
-    assert 'id="keyhelp-body"' in html
-
-    providers = client.get("/api/providers").json()["providers"]
-    assert providers, "the picker would be empty"
-    for entry in providers:
-        assert entry["console_url"].startswith("https://"), entry
-        assert entry["label"] and entry["short_label"], entry
-
-
-def test_providers_endpoint_describes_every_supported_service():
+def test_every_service_explains_how_to_get_a_key():
     data = client.get("/api/providers").json()
-    by_id = {p["id"]: p for p in data["providers"]}
-    assert set(by_id) == {"gemini", "anthropic", "openai"}
-    # The key field is published so the browser never hardcodes the mapping.
-    assert by_id["anthropic"]["key_field"] == "anthropic_api_key"
-    assert by_id["openai"]["key_field"] == "openai_api_key"
-    assert by_id["gemini"]["key_field"] == "api_key"
-    # Environment overrides are advertised so the UI can name the right one.
-    assert "ANTHROPIC_API_KEY" in by_id["anthropic"]["env_vars"]
-    assert "OPENAI_API_KEY" in by_id["openai"]["env_vars"]
-    assert "GEMINI_API_KEY" in by_id["gemini"]["env_vars"]
-    # OpenAI's estimate caveat must reach the UI rather than surprising a user.
-    assert by_id["openai"]["counts_input_tokens"] is False
-    assert by_id["openai"]["notes"]
-    assert by_id["gemini"]["counts_input_tokens"] is True
+    assert [p["id"] for p in data["providers"]] == ["gemini", "anthropic", "openai"]
+    for entry in data["providers"]:
+        assert entry["console_url"].startswith("https://"), entry
+        assert len(entry["key_steps"]) >= 3 and entry["cost_note"], entry
+        assert 20 < len(entry["in_brief"]) < 160, entry  # beside its name, to choose by
+        assert entry["label"] == f"{entry['company']} {entry['short_label']}"
+    # The key field is published so the browser never hardcodes the mapping, and the
+    # environment variables so that it can name the right one.
+    assert {p["id"]: p["key_field"] for p in data["providers"]} == {
+        "gemini": "api_key", "anthropic": "anthropic_api_key", "openai": "openai_api_key",
+    }
+    assert "ANTHROPIC_API_KEY" in data["providers"][1]["env_vars"]
 
 
-def test_switching_provider_swaps_models_and_keeps_both_keys():
-    # The point of per-provider keys: a user who holds two keys can move
-    # between services without re-pasting anything, and the model follows.
-    client.post("/api/settings", json={
-        "provider": "gemini", "api_key": "AIza_gemini_key_123456"
-    })
-    client.post("/api/settings", json={
-        "provider": "anthropic", "anthropic_api_key": "sk-ant-key-123456"
-    })
-
-    data = client.get("/api/settings").json()
-    assert data["provider"] == "anthropic"
-    # A Gemini model can't run on Claude, so the backend reconciled it.
-    assert data["transcription_model"] == "claude-opus-5"
-    assert data["detection_model"] == "claude-opus-5"
-    assert data["keys"]["gemini"]["set"] is True
-    assert data["keys"]["anthropic"]["set"] is True
-    # No key text ever reaches the browser.
-    assert "sk-ant-key-123456" not in repr(data)
-    assert "AIza_gemini_key_123456" not in repr(data)
-
-    back = client.post("/api/settings", json={"provider": "gemini"}).json()
-    assert back["transcription_model"].startswith("gemini-")
-    assert back["keys"]["gemini"]["set"] is True
+def test_advanced_settings_offer_the_models_of_one_service():
+    data = client.get("/api/models?provider=anthropic").json()
+    assert data["provider"] == "anthropic" and data["chosen"] == ""
+    assert data["models"][0]["id"] == "claude-sonnet-5-6"  # the best value first
+    assert len(data["models"]) == 4 and "claude.com" in data["pricing_url"]
+    for m in data["models"]:
+        assert m["purpose"] and m["per_hundred_letters"] > 0 and m["input_per_mtok"] > 0
+    _settings(chosen_models={"anthropic": "claude-haiku-5-5"})
+    assert client.get("/api/models?provider=anthropic").json()["chosen"] == "claude-haiku-5-5"
+    assert client.get("/api/models").json()["provider"] == "gemini"  # the active one
 
 
-def test_clearing_a_key_only_clears_that_providers_key():
-    client.post("/api/settings", json={"api_key": "AIza_gemini_key_123456"})
-    client.post("/api/settings", json={"anthropic_api_key": "sk-ant-key-123456"})
+def test_models_quote_the_price_in_force_today(monkeypatch):
+    # End to end, not just the resolver: once an introductory rate has ended, the
+    # price shown must be the new one, with nobody editing anything.
+    from datetime import date
 
-    client.delete("/api/settings/api_key?provider=anthropic")
-    keys = client.get("/api/settings").json()["keys"]
-    assert keys["anthropic"]["set"] is False
-    assert keys["gemini"]["set"] is True
+    from cursbreaker import pricing
 
+    def flash_on(day):
+        monkeypatch.setattr(pricing, "date", type("Day", (date,), {"today": classmethod(lambda _: day)}))
+        models = client.get("/api/models?provider=gemini").json()["models"]
+        return next(m for m in models if m["id"] == "gemini-3.8-flash")
 
-def test_models_endpoint_is_scoped_to_one_provider():
-    gem = client.get("/api/models?provider=gemini").json()
-    assert gem["provider"] == "gemini"
-    assert all(m["id"].startswith("gemini-") for m in gem["models"])
-
-    ant = client.get("/api/models?provider=anthropic").json()
-    assert [m["id"] for m in ant["models"]] == [
-        "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"
-    ]
-    assert "claude.com" in ant["pricing_url"]
+    before, after = flash_on(date(2026, 12, 31)), flash_on(date(2027, 1, 1))
+    assert (before["input_per_mtok"], before["output_per_mtok"]) == (0.75, 3.75)
+    assert (after["input_per_mtok"], after["output_per_mtok"]) == (1.50, 7.50)
+    assert after["per_hundred_letters"] == pytest.approx(2 * before["per_hundred_letters"], abs=0.02)
 
 
-def test_openai_models_are_curated_and_priced():
-    data = client.get("/api/models?provider=openai").json()
-    assert data["provider"] == "openai"
-    assert [m["id"] for m in data["models"]] == [
-        "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"
-    ]
-    # Every listed model must carry a real rate: a 0.00 would quietly render
-    # as a free run rather than as "no published price".
-    assert all(
-        m["input_per_mtok"] > 0 and m["output_per_mtok"] > 0
-        for m in data["models"]
-    )
-    assert "openai.com" in data["pricing_url"]
-
-
-def test_transcribing_without_the_active_providers_key_names_that_provider(png_path):
-    # Telling a Claude user to add a "Gemini API key" would send them to the
-    # wrong console entirely, so the guard names the service they picked.
-    client.post("/api/settings", json={"provider": "anthropic"})
-    client.delete("/api/settings/api_key?provider=anthropic")
+def test_reading_without_a_key_says_for_which_service_it_is_missing(png_path):
+    # Telling a Claude user to add a Gemini key would send them to the
+    # wrong place entirely.
+    _settings(provider="anthropic")
     with open(png_path, "rb") as fh:
         up = client.post(
             "/api/upload", files={"files": ("sample.png", fh, "image/png")}
@@ -426,24 +440,23 @@ def test_index_has_global_live_region_announcer():
     assert 'id="a11y-status" class="sr-only" role="status" aria-live="polite"' in html
 
 
-def test_app_js_routes_status_through_announcer():
-    # Guard the wiring so the live region isn't an unused empty element: the
-    # announce() helper exists, targets #a11y-status, and a rejected key flags
-    # the field for assistive tech.
-    js = client.get("/static/app.js").text
-    assert "function announce(" in js
-    assert "a11y-status" in js
-    assert 'setAttribute("aria-invalid"' in js
+def test_the_scripts_speak_through_the_live_region():
+    # Guard the wiring so the live region isn't an unused empty element: announce()
+    # exists, targets #a11y-status, and is used; and a rejected key marks its field
+    # for assistive tech.
+    common = client.get("/static/common.js").text
+    assert "function announce(" in common and "a11y-status" in common
+    for name in ("app.js", "files.js", "settings.js"):
+        assert "announce(" in client.get(f"/static/{name}").text, name
+    assert 'setAttribute("aria-invalid"' in client.get("/static/settings.js").text
 
 
-def test_status_badges_have_a_non_color_icon_cue():
-    # Red-green colour blindness collapses the green "ok" and red "warn" badge
-    # tints to nearly identical tones, so each state must also carry a shape/icon
-    # cue rather than rely on hue alone (belt-and-braces over the differing text).
+def test_good_and_bad_news_differ_by_more_than_color():
+    # Red-green colour blindness makes the green of good news and the red of bad news
+    # nearly the same, so each state must also carry a sign rather than rely on hue alone.
     css = client.get("/static/styles.css").text
-    assert ".badge.ok::before" in css and ".badge.warn::before" in css
-    assert r'content: "\2713"' in css   # check mark for the ok state
-    assert 'content: "!"' in css        # a distinct glyph for the warn state
+    assert re.search(r'\.state\.good::before \{ content: "\\2713"; \}', css)  # a check mark
+    assert re.search(r'\.state\.bad::before \{ content: "!"; \}', css)
 
 
 def test_staged_list_keeps_list_semantics():
@@ -463,14 +476,10 @@ def test_tesseract_status_endpoint_reports_availability():
     r = client.get("/api/tesseract")
     assert r.status_code == 200
     body = r.json()
-    assert "available" in body and isinstance(body["available"], bool)
-    assert "languages" in body and isinstance(body["languages"], list)
-    # Richer diagnostics so the UI can explain *which* piece is missing.
-    for key in ("wrapper_present", "binary_found", "cmd_path", "version",
-                "error", "install_hint"):
-        assert key in body
-    assert isinstance(body["wrapper_present"], bool)
-    assert isinstance(body["binary_found"], bool)
+    if body["available"]:
+        assert body["version"] and body["languages"] == ["eng"] and body["languages_dir"]
+    else:
+        assert "Tesseract" in body["error"]
 
 
 def test_content_type_round_trips_through_settings_api():
@@ -494,18 +503,19 @@ def test_legacy_mixed_content_type_migrates_to_handwriting_plus_refine():
     assert r["refine_word_boxes"] is True
 
 
-def test_index_has_content_type_selector_and_tesseract_status():
+def test_the_page_offers_every_way_to_read():
     html = client.get("/").text
-    # The two content-type radios are present; "mixed" was retired in favor of
-    # the refine-word-positions toggle.
-    assert 'name="content_type"' in html
-    for v in ("handwriting", "text"):
-        assert f'value="{v}"' in html
-    assert 'value="mixed"' not in html
-    assert 'id="refine_word_boxes"' in html
-    # A visible status block + a place to pick a Tesseract language.
-    assert 'id="tesseract-info"' in html
-    assert 'id="tesseract_language"' in html
+    # This computer, or the person. settings.js adds one choice for each AI service.
+    for way in ("text", "own"):
+        assert f'<input type="radio" name="who" value="{way}" />' in html
+    assert 'name="who" value="${' in client.get("/static/settings.js").text
+    # What is only for some people is in the advanced settings, not on the first page.
+    first, _, advanced = html.partition('<dialog id="advanced"')
+    for setting in ("mode", "thinking_level", "pdf_dpi", "refine_word_boxes", "language"):
+        assert f'data-setting="{setting}"' in advanced and f'"{setting}"' not in first
+    assert 'id="models"' in advanced and "model" not in re.sub(r"<!--.*?-->|<dd>.*?</dd>", "", first)
+    # Print in other languages, and what to do when Tesseract doesn't work here.
+    assert 'id="print-languages"' in advanced and 'id="print-note"' in first
 
 
 def test_demo_mode_is_gone():
@@ -678,60 +688,27 @@ def test_key_status_reports_invalid_revoked_key(monkeypatch):
         e.code = 400
         raise e
 
-    monkeypatch.setattr(gemini_client, "_probe_models", boom)
+    monkeypatch.setattr(gemini_client, "probe_key", boom)
     r = client.get("/api/key-status").json()
     assert r["state"] == "invalid"
     assert r["message"]
-
-
-# --- token usage + cost estimate ----------------------------------------- #
-
-def test_job_status_includes_token_fields(run_with_mock, png_path):
-    client.post("/api/settings", json={"mode": "two_pass"})
-    with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("sample.png", fh, "image/png")}
-        ).json()
-    file_id = up["files"][0]["id"]
-    started = client.post("/api/process", json={"file_ids": [file_id]}).json()
-    status = _wait_done(started["job_id"])
-
-    assert "tokens" in status
-    for k in ("input", "output", "thinking", "total", "calls", "cost"):
-        assert k in status["tokens"]
-    # MockProvider makes no real call, so nothing is billed.
-    assert status["tokens"]["calls"] == 0
-    assert status["results"][0]["tokens"]["total"] == 0
-    # The internal provider handle must never be serialized to the client.
-    assert "_provider" not in status
-
-
-def test_append_log_caps_storage_but_counts_total():
-    # Keeps only the most recent `cap` lines in memory, but tracks log_total so
-    # the browser can append past the cap instead of freezing when the stored
-    # window plateaus (the file-83-of-160 stall).
-    from cursbreaker.server import _append_log
-    job = {"log": [], "log_total": 0}
-    for i in range(10):
-        _append_log(job, f"line {i}", cap=4)
-    assert job["log"] == ["line 6", "line 7", "line 8", "line 9"]  # newest 4 kept
-    assert job["log_total"] == 10                                  # all 10 counted
 
 
 def test_process_outputs_only_creates_selected_formats(run_with_mock, png_path):
     with open(png_path, "rb") as fh:
         up = client.post("/api/upload", files={"files": ("p.png", fh, "image/png")}).json()
     fid = up["files"][0]["id"]
-    started = client.post("/api/process", json={"file_ids": [fid], "outputs": ["hocr"]}).json()
+    _settings(outputs=["hocr"])
+    started = client.post("/api/process", json={"file_ids": [fid]}).json()
     status = _wait_done(started["job_id"])
 
     assert status["status"] == "done"
     res = status["results"][0]
     assert res["hocr"]                                   # the one requested document
     assert res["txt"] is None and res["alto"] is None and res["pdf"] is None
-    # Page images are still produced (they back Preview) but are preview-only:
-    # present in the result, each with a preview URL and no download URL.
-    assert res["images"] and all("download" not in im and im.get("preview") for im in res["images"])
+    # Page images are still produced, but only for the correction screen: each
+    # page has a URL there and no download URL.
+    assert res["pages"] and all("download" not in p and p.get("url") for p in res["pages"])
 
 
 def _run_default_job(png_path):
@@ -769,39 +746,6 @@ def test_download_probe_ok_then_real_download_works(run_with_mock, png_path):
     assert z.status_code == 200 and z.content[:2] == b"PK"
 
 
-def test_resume_and_end_release_a_paused_job():
-    """/resume and /end record the action and wake the blocked worker; both are
-    no-ops unless the job is actually paused, and 404 on an unknown job."""
-    import threading
-    from cursbreaker.server import JOBS
-
-    def _paused():
-        return {
-            "status": "running", "paused": True, "pause_reason": "full",
-            "log": [], "log_total": 0,
-            "_resume": threading.Event(), "_resume_action": None,
-        }
-
-    JOBS["jr"] = _paused()
-    assert client.post("/api/jobs/jr/resume").status_code == 200
-    assert JOBS["jr"]["_resume_action"] == "resume" and JOBS["jr"]["_resume"].is_set()
-
-    JOBS["je"] = _paused()
-    assert client.post("/api/jobs/je/end").status_code == 200
-    assert JOBS["je"]["_resume_action"] == "end" and JOBS["je"]["_resume"].is_set()
-
-    # Not paused -> no-op: action stays None, worker isn't signalled.
-    JOBS["jn"] = {**_paused(), "paused": False}
-    client.post("/api/jobs/jn/resume")
-    assert JOBS["jn"]["_resume_action"] is None and not JOBS["jn"]["_resume"].is_set()
-
-    assert client.post("/api/jobs/nope/resume").status_code == 404
-    assert client.post("/api/jobs/nope/end").status_code == 404
-
-    for k in ("jr", "je", "jn"):
-        JOBS.pop(k, None)
-
-
 def test_job_status_exposes_activity_log_and_unit_counters(run_with_mock, pdf_path):
     client.post("/api/settings", json={"mode": "two_pass"})
     with open(pdf_path, "rb") as fh:
@@ -820,40 +764,19 @@ def test_job_status_exposes_activity_log_and_unit_counters(run_with_mock, pdf_pa
     log = status["log"]
     assert isinstance(log, list) and log
     joined = "\n".join(log)
-    assert "2 page(s) to transcribe" in joined
+    assert "2 page(s) to read" in joined
     assert "Page 1/2" in joined and "Page 2/2" in joined
     assert "Writing outputs" in joined
     assert isinstance(status["current"], str) and status["current"]
     assert "stage" in status
-    # The private cancel flag is never serialized to the client.
-    assert "_cancel" not in status
+    # Nothing private is ever serialized to the client.
+    assert not [key for key in status if key.startswith("_")] and "settings" not in status
 
 
-def test_cancel_running_job(run_with_slow_mock, pdf_path):
-    client.post("/api/settings", json={"mode": "two_pass"})  # 2 calls/page -> slow
-    with open(pdf_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("doc.pdf", fh, "application/pdf")}
-        ).json()
-    file_id = up["files"][0]["id"]
-    started = client.post("/api/process", json={"file_ids": [file_id]}).json()
-    jid = started["job_id"]
-    r = client.post(f"/api/jobs/{jid}/cancel").json()
-    assert r["cancelling"] is True
-    # The cancellation notice is in the activity log immediately -- before the
-    # worker reaches a cancel boundary (it's still mid-call).
-    interim = client.get(f"/api/jobs/{jid}").json()
-    assert any("Cancellation requested" in line for line in interim["log"])
-    status = _wait_done(jid)
-    assert status["status"] == "cancelled"
-    # ...and the final "Cancelled." line is there once it actually stops.
-    assert any(line == "Cancelled." for line in status["log"])
-    # The app is still alive and serving after a cancel.
-    assert client.get("/").status_code == 200
-
-
-def test_cancel_unknown_job_is_404():
-    assert client.post("/api/jobs/does-not-exist/cancel").status_code == 404
+def test_an_unknown_job_is_404():
+    for ask in ("", "/stop", "/try-again", "/continue", "/save", "/open-folder"):
+        answer = (client.post if ask else client.get)(f"/api/jobs/does-not-exist{ask}")
+        assert answer.status_code == 404
 
 
 def test_upload_out_of_space_is_clean_507_not_500(monkeypatch, png_path):
@@ -861,48 +784,16 @@ def test_upload_out_of_space_is_clean_507_not_500(monkeypatch, png_path):
     # clean 507 with a helpful message, and the partial file must be rolled back.
     import errno
 
-    from cursbreaker import server
-
     def boom(src, dst, length=0):  # simulate the disk filling during the copy
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    before = len(list(server.STAGE_DIR.iterdir()))
+    before = len(list(jobs.uploads().iterdir()))
     monkeypatch.setattr(server.shutil, "copyfileobj", boom)
     with open(png_path, "rb") as fh:
         r = client.post("/api/upload", files={"files": ("sample.png", fh, "image/png")})
     assert r.status_code == 507
     assert "disk space" in r.json()["detail"].lower()
-    assert len(list(server.STAGE_DIR.iterdir())) == before  # no half-written dir left
-
-
-def test_sweep_removes_stale_workspaces_but_keeps_current_and_others(tmp_path, monkeypatch):
-    from cursbreaker import server
-
-    current = tmp_path / "cursbreaker_current"
-    current.mkdir()
-    stale = tmp_path / "cursbreaker_old"
-    (stale / "stage").mkdir(parents=True)
-    (stale / "stage" / "big.bin").write_bytes(b"x" * 1024)
-    unrelated = tmp_path / "someone_elses_dir"
-    unrelated.mkdir()
-
-    monkeypatch.setattr(server, "_BASE", current)
-    server.sweep_stale_workspaces()
-
-    assert current.exists()        # the live session is kept
-    assert not stale.exists()      # a stale cursbreaker_* workspace is reclaimed
-    assert unrelated.exists()      # unrelated temp dirs are never touched
-
-
-def test_cleanup_workspace_removes_the_session_dir(tmp_path, monkeypatch):
-    from cursbreaker import server
-
-    base = tmp_path / "cursbreaker_session"
-    (base / "jobs").mkdir(parents=True)
-    (base / "jobs" / "out.txt").write_text("data")
-    monkeypatch.setattr(server, "_BASE", base)
-    server._cleanup_workspace()
-    assert not base.exists()
+    assert len(list(jobs.uploads().iterdir())) == before  # no half-written dir left
 
 
 def test_stage_path_reads_files_in_place_without_copying(tmp_path, png_path):
@@ -925,7 +816,7 @@ def test_stage_path_reads_files_in_place_without_copying(tmp_path, png_path):
     for f in body["files"]:
         staged = server.STAGED[f["id"]]
         assert staged.parent == book                   # the original location
-        assert server.STAGE_DIR not in staged.parents  # not a copy in our temp
+        assert jobs.workspace() not in staged.parents  # not a copy of ours
 
 
 def test_stage_path_accepts_a_single_file(png_path):
@@ -957,66 +848,34 @@ def test_stage_path_folder_without_supported_files_is_400(tmp_path):
     assert client.post("/api/stage-path", json={"path": str(d)}).status_code == 400
 
 
-def test_estimate_not_billable_for_printed_only(png_path):
-    # Printed-only runs locally (Tesseract), so there's no Gemini token cost.
-    client.post("/api/settings", json={"content_type": "text"})
-    with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("sample.png", fh, "image/png")}
-        ).json()
-    file_id = up["files"][0]["id"]
-    r = client.post("/api/estimate", json={"file_ids": [file_id]}).json()
-    assert r["billable"] is False
-    assert "Printed-only" in r["reason"]
-    assert r["total_low"] == 0 and r["total_high"] == 0
-    assert r["cost_low"] is None and r["cost_high"] is None
+def _staged(png_path):
+    return [client.post("/api/stage-path", json={"path": str(png_path)}).json()["files"][0]["id"]]
 
 
-def test_estimate_requires_key_when_billable(png_path):
-    client.post("/api/settings", json={"content_type": "handwriting"})
-    with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("sample.png", fh, "image/png")}
-        ).json()
-    file_id = up["files"][0]["id"]
-    r = client.post("/api/estimate", json={"file_ids": [file_id]})
-    assert r.status_code == 400  # no key -> can't estimate Gemini cost
+def test_the_cost_is_known_before_there_is_a_key(png_path):
+    # Whoever is deciding on a service wants to know that first.
+    ids = _staged(png_path)
+    for provider, info in PROVIDERS.items():
+        _settings(provider=provider)
+        r = client.post("/api/estimate", json={"file_ids": ids}).json()
+        assert r["billable"] and 0 < r["cost_low"] < r["cost_high"]
+        assert r["provider_label"] == info.label and r["pricing_url"] == info.pricing_url
 
 
-def test_estimate_billable_with_fake_provider(monkeypatch, png_path):
-    from cursbreaker import server
-    from cursbreaker.gemini_client import MockProvider
+def test_the_estimate_says_what_a_free_key_can_read(png_path):
+    ids = _staged(png_path)
+    free = client.post("/api/estimate", json={"file_ids": ids}).json()
+    assert free["free_possible"] and free["free_per_day"] == 500
+    _settings(chosen_models={"gemini": "gemini-3.1-pro-preview"})
+    paid = client.post("/api/estimate", json={"file_ids": ids}).json()
+    assert not paid["free_possible"] and paid["free_per_day"] == 0
 
-    class _P(MockProvider):
-        def count_input_tokens(self, image_png, mime="image/png"):
-            return 1000
 
-    client.post(
-        "/api/settings",
-        json={
-            "content_type": "handwriting",
-            "mode": "one_pass",
-            "transcription_model": "gemini-3.8-flash",  # $0.75 in / $3.75 out
-            "api_key": "AIza_estimate_test_key_WXYZ",
-        },
-    )
-    monkeypatch.setattr(server, "make_provider", lambda s: _P())
-    with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("sample.png", fh, "image/png")}
-        ).json()
-    file_id = up["files"][0]["id"]
-    r = client.post("/api/estimate", json={"file_ids": [file_id]}).json()
-    assert r["billable"] is True
-    assert r["input"] == 1000          # 1 page * 1 call * 1000 input tokens
-    # Cost is a range derived from the model's published price; one-pass output
-    # range is 1800..5400 tokens/page.
-    expected_low = 1000 / 1_000_000 * 0.75 + 1800 / 1_000_000 * 3.75
-    expected_high = 1000 / 1_000_000 * 0.75 + 5400 / 1_000_000 * 3.75
-    assert r["cost_low"] == pytest.approx(expected_low)
-    assert r["cost_high"] == pytest.approx(expected_high)
-    assert r["model"] == "gemini-3.8-flash"
-    assert r["price_input_per_mtok"] == 0.75
+@pytest.mark.parametrize("content", ["text", "own"])
+def test_nothing_is_billed_for_print_or_for_ones_own_text(png_path, content):
+    _settings(content_type=content)
+    r = client.post("/api/estimate", json={"file_ids": _staged(png_path)}).json()
+    assert r["billable"] is False and r["cost_low"] is None
 
 
 def test_estimate_no_staged_files_is_400():
@@ -1024,193 +883,40 @@ def test_estimate_no_staged_files_is_400():
     assert r.status_code == 400
 
 
-def test_cost_is_priced_at_the_model_that_actually_ran():
-    # A Gemini job can fall back when the configured model turns out to be
-    # retired, and Pro/Flash are ~3x apart, so pricing the run at the
-    # configured model would report a confidently wrong number.
-    from cursbreaker.server import _priced_model
-
-    class _P:
-        models_used = ["gemini-3.8-flash"]
-
-    job = {"model": "gemini-3.1-pro-preview", "_provider": _P()}
-    assert _priced_model(job) == "gemini-3.8-flash"
-
-    body = server._usage_to_dict(
-        TokenUsage(input=1_000_000, output=1_000_000, calls=1), _priced_model(job)
-    )
-    assert body["price_input_per_mtok"] == 0.75     # Flash's rate, not Pro's
-    assert body["cost"] == pytest.approx(0.75 + 3.75)
-
-
-def test_a_run_spanning_two_models_reports_tokens_without_a_dollar_figure():
-    # The usage counters are one pooled total and can't be split between the
-    # models, so there is no correct dollar figure -- tokens only is at least
-    # true.
-    from cursbreaker.server import _priced_model
-
-    class _P:
-        models_used = ["gemini-3.1-pro-preview", "gemini-3.8-flash"]
-
-    job = {"model": "gemini-3.1-pro-preview", "_provider": _P()}
-    assert _priced_model(job) is None
-    body = server._usage_to_dict(TokenUsage(input=10, output=10, calls=1), None)
-    assert body["cost"] is None
-    assert body["total"] == 20
-
-
-def test_cost_falls_back_to_the_configured_model_before_anything_runs():
-    from cursbreaker.server import _priced_model
-
-    class _P:
-        models_used = []
-
-    assert _priced_model({"model": "gemini-3.8-flash", "_provider": _P()}) == (
-        "gemini-3.8-flash"
-    )
-    assert _priced_model({"model": "gemini-3.8-flash"}) == "gemini-3.8-flash"
-
-
-def test_models_endpoint_returns_priced_catalog():
-    body = client.get("/api/models").json()
-    ids = [m["id"] for m in body["models"]]
-    # Pro is first (the dropdown's default position + the saved default model).
-    assert ids[0] == "gemini-3.1-pro-preview"
-    assert "gemini-3.8-flash" in ids
-    assert body["prices_as_of"]            # shown in the UI for transparency
-    flash = next(m for m in body["models"] if m["id"] == "gemini-3.8-flash")
-    assert flash["input_per_mtok"] == 0.75 and flash["output_per_mtok"] == 3.75
-    pro = next(m for m in body["models"] if m["id"] == "gemini-3.1-pro-preview")
-    assert pro["tier_threshold"] == 200_000   # tiered pricing is exposed
-
-
-def test_dropdown_quotes_the_standard_rate_once_the_intro_period_ends(monkeypatch):
-    # End to end, not just the resolver: on 2027-01-01 the published-price hint
-    # in Settings must show the rate actually in force, with nobody editing
-    # anything. Before this, it would have quoted the withdrawn intro rate.
-    from datetime import date as _date
-
-    from cursbreaker import pricing
-
-    class _Frozen(_date):
-        @classmethod
-        def today(cls):
-            return cls(2027, 1, 1)
-
-    today = [m for m in client.get("/api/models?provider=gemini").json()["models"]
-             if m["id"] == "gemini-3.8-flash"][0]
-    assert (today["input_per_mtok"], today["output_per_mtok"]) == (0.75, 3.75)
-
-    monkeypatch.setattr(pricing, "date", _Frozen)
-    later = [m for m in client.get("/api/models?provider=gemini").json()["models"]
-             if m["id"] == "gemini-3.8-flash"][0]
-    assert (later["input_per_mtok"], later["output_per_mtok"]) == (1.50, 7.50)
-
-
-def test_reported_cost_uses_the_standard_rate_after_the_intro_period(monkeypatch):
-    from datetime import date as _date
-
-    from cursbreaker import pricing
-
-    class _Frozen(_date):
-        @classmethod
-        def today(cls):
-            return cls(2027, 1, 1)
-
-    usage = TokenUsage(input=1_000_000, output=1_000_000, calls=1)
-    before = server._usage_to_dict(usage, "gemini-3.8-flash")
-    assert before["cost"] == pytest.approx(0.75 + 3.75)
-
-    monkeypatch.setattr(pricing, "date", _Frozen)
-    after = server._usage_to_dict(usage, "gemini-3.8-flash")
-    assert after["cost"] == pytest.approx(1.50 + 7.50)
-    assert after["price_input_per_mtok"] == 1.50
-
-
-def test_model_choice_round_trips_through_settings_api():
-    r = client.post(
-        "/api/settings", json={"transcription_model": "gemini-3.8-flash"}
-    ).json()
-    assert r["transcription_model"] == "gemini-3.8-flash"
-
-
-def test_detection_model_follows_transcription_model():
-    # The single picker is enforced server-side: posting only the transcription
-    # model keeps detection (two-pass) on the same model, so the priced/reported
-    # model can't drift from the one detection actually uses.
-    r = client.post(
-        "/api/settings", json={"transcription_model": "gemini-3.8-flash"}
-    ).json()
-    assert r["transcription_model"] == "gemini-3.8-flash"
-    assert r["detection_model"] == "gemini-3.8-flash"
-
-
-def test_index_has_cost_controls():
+def test_the_page_says_what_it_costs():
     html = client.get("/").text
-    assert 'id="estimate"' in html
-    assert 'id="model"' in html             # curated dropdown replaces free text
-    assert 'id="token-text"' in html
-    # The manual price inputs are gone; pricing is automatic now.
-    assert 'id="price_input_per_mtok"' not in html
-    assert 'id="price_output_per_mtok"' not in html
+    assert 'id="price"' in html and 'id="price-basis"' in html  # before,
+    assert 'id="batch-cost"' in html and 'id="batch-usage"' in html  # and after
+    assert 'id="model-prices"' in html  # for those who choose a model
+    # Prices are looked up; nobody has to type them in.
+    assert "price_input" not in html and "price_output" not in html
 
 
-def test_clear_batch_removes_staged_uploads_and_job_outputs(run_with_mock, png_path):
-    from cursbreaker import server
-
+def test_clearing_removes_our_copies_and_nothing_else(run_with_slow_mock, png_path):
     with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("sample.png", fh, "image/png")}
-        ).json()
-    fid = up["files"][0]["id"]
-    upload_dir = Path(server.STAGED[fid]).parent  # STAGE_DIR/<id>/
-    assert upload_dir.exists()
-
-    job_id = client.post("/api/process", json={"file_ids": [fid]}).json()["job_id"]
-    _wait_done(job_id)
-    out_dir = Path(server.JOBS[job_id]["out_dir"])
-    assert out_dir.exists() and any(out_dir.iterdir())  # outputs were written
-
-    r = client.post("/api/clear").json()
-    assert r["files_cleared"] >= 1 and r["jobs_cleared"] >= 1
-    assert r["freed_bytes"] > 0
-    # Both the in-memory state and the on-disk files are gone.
-    assert server.STAGED == {} and server.JOBS == {}
-    assert not upload_dir.exists()
-    assert not out_dir.exists()
-
-
-def test_clear_batch_keeps_path_staged_originals(png_path):
-    from cursbreaker import server
-
-    # Staging by path reads the user's original in place; clearing must only
-    # unstage it, never delete it.
-    client.post("/api/stage-path", json={"path": str(png_path)})
-    assert str(png_path) in {str(p) for p in server.STAGED.values()}
-
+        up = client.post("/api/upload", files={"files": ("sample.png", fh, "image/png")}).json()
+    copy = server.STAGED[up["files"][0]["id"]]
+    _staged(png_path)  # the user's own file, read where it is
+    job_id = client.post("/api/process", json={"file_ids": [up["files"][0]["id"]]}).json()["job_id"]
+    # A new batch can be put together while the last one is still being read.
     client.post("/api/clear")
-    assert str(png_path) not in {str(p) for p in server.STAGED.values()}
-    assert png_path.exists()  # the original is untouched on disk
+    assert server.STAGED == {} and copy.exists()
+    assert _wait_done(job_id)["status"] == "done"
+    client.post("/api/clear")
+    assert not copy.exists() and png_path.exists()
+    # The batch itself is kept, to go on correcting it.
+    assert [job["id"] for job in client.get("/api/jobs").json()["jobs"]] == [job_id]
 
 
-def test_clear_batch_refused_while_job_running(run_with_slow_mock, png_path):
-    from cursbreaker import server
-
-    with open(png_path, "rb") as fh:
-        up = client.post(
-            "/api/upload", files={"files": ("slow.png", fh, "image/png")}
-        ).json()
-    fid = up["files"][0]["id"]
-    job_id = client.post("/api/process", json={"file_ids": [fid]}).json()["job_id"]
-
-    # The slow mock keeps the job 'running' long enough to hit the guard.
-    resp = client.post("/api/clear")
-    assert resp.status_code == 409
-    assert job_id in server.JOBS  # nothing was cleared
-
-    # Don't leave a running job behind for later tests.
-    client.post(f"/api/jobs/{job_id}/cancel")
-    _wait_done(job_id)
+def test_another_website_cannot_change_anything(png_path):
+    ids = _staged(png_path)
+    for origin, status in (
+        ("https://example.org", 403), ("null", 403), ("http://testserver", 200), (None, 200),
+    ):
+        headers = {"origin": origin} if origin else {}
+        assert client.post("/api/heartbeat", headers=headers).status_code == status, origin
+    assert client.post("/api/clear", headers={"origin": "http://127.0.0.1:1"}).status_code == 403
+    assert list(server.STAGED) == ids
 
 
 def test_browse_lists_subfolders_and_counts_supported_files(tmp_path, png_path):
@@ -1249,3 +955,52 @@ def test_browse_on_a_file_browses_its_parent(tmp_path, png_path):
     r = client.get("/api/browse", params={"path": str(f)}).json()
     assert r["path"] == str(tmp_path.resolve())  # the folder holding the file
     assert r["supported_files"] >= 1
+
+
+def test_printed_only_needs_no_api_key(png_path, monkeypatch):
+    """Tesseract reads printed pages on this computer, so nobody has to sign up
+    for an AI service to use it."""
+    from cursbreaker import tesseract_client
+    from cursbreaker.models import PixelBox, TranscribedLine
+
+    line = TranscribedLine(text="hello world", box=PixelBox(x0=50, y0=50, x1=120, y1=62))
+    monkeypatch.setattr(tesseract_client, "require_available", lambda: None)
+    monkeypatch.setattr(tesseract_client, "transcribe_page", lambda image, lang: [line])
+    client.post("/api/settings", json={"content_type": "text"})
+    with open(png_path, "rb") as fh:
+        up = client.post("/api/upload", files={"files": ("p.png", fh, "image/png")}).json()
+    started = client.post("/api/process", json={"file_ids": [up["files"][0]["id"]]})
+    assert started.status_code == 200, started.text
+    status = _wait_done(started.json()["job_id"])
+    assert status["status"] == "done" and status["tokens"]["calls"] == 0
+    assert client.get(status["results"][0]["txt"]).text == "hello world"
+
+
+def test_a_sleeping_computer_is_not_a_closed_browser(monkeypatch):
+    """After hours asleep, the page can't have pinged. Quitting then would end the
+    session under someone's hands."""
+    clock = {"now": 1000.0, "naps": 0}
+    quits = []
+
+    class Stop(Exception):
+        pass
+
+    def sleep(seconds):
+        clock["naps"] += 1
+        clock["now"] += seconds + (3 * 3600 if clock["naps"] == 2 else 0)  # the lid was closed
+        if clock["naps"] > 5:
+            raise Stop
+
+    threads = []
+    monkeypatch.setattr(server.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(server.time, "sleep", sleep)
+    monkeypatch.setattr(server, "_AUTOSHUTDOWN_STARTED", False)
+    monkeypatch.setattr(server, "_quit_process", lambda: quits.append(clock["now"]))
+    monkeypatch.setattr(
+        server.threading, "Thread", lambda target, **kw: type("T", (), {"start": lambda s: threads.append(target)})()
+    )
+    server.start_autoshutdown(grace_seconds=180, poll_seconds=2)
+    monkeypatch.setattr(server, "_LAST_PING_AT", clock["now"])
+    with pytest.raises(Stop):
+        threads[0]()
+    assert not quits

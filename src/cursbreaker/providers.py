@@ -1,4 +1,4 @@
-"""Provider registry: which transcription services the app can use.
+"""The services that can read a page, and what they have in common.
 
 CursBreaker sends page images to a hosted model and gets text (and, for the
 box-producing calls, line boxes) back. Three services can do that job, and an
@@ -7,29 +7,37 @@ user setting rather than a build-time choice:
 
 * ``gemini``    -- Google Gemini (the original)
 * ``anthropic`` -- Anthropic Claude
-* ``openai``    -- OpenAI
+* ``openai``    -- OpenAI ChatGPT
 
-Everything provider-specific lives behind ``TranscriptionProvider`` (declared in
-``gemini_client``): the pipeline, server and hOCR export never learn which
-service produced a line. This module holds the parts that are genuinely shared
--- the metadata table, the error classification every SDK needs, and the
-dispatch that turns a ``Settings`` into a live provider.
+Each has a small client of its own (``gemini_client``, ``anthropic_client``,
+``openai_client``) that knows how to send one request. All the rest is here: what
+is asked, which model answers, what it used, how a reply is read, and what an error
+means. So the pipeline, server and hOCR export never learn which service produced a
+line.
 
-Error classification is shared deliberately. All three SDKs raise exceptions
-carrying an HTTP status and a message, and the decisions we make from them
-(is the key dead? is the model gone? is this worth retrying?) are identical, so
-one conservative implementation serves all three -- and stays conservative in
-the same way: a throttled or offline key is never reported as invalid.
+Nothing here waits or tries again. A failed request is raised as a ``Trouble``,
+which says in plain words what is wrong and whether it will pass by itself; the
+pipeline and the person at the screen decide what to do about it.
 """
 
 from __future__ import annotations
 
+import errno
 import json
-import sys
-import time
+import re
+import socket
+import ssl
 from dataclasses import dataclass
 
 from .config import Settings
+from .models import LineBox, LineBoxes, TokenUsage
+from .pricing import catalog_for, pricing_for
+from .prompts import (
+    PROMPT_DETECT,
+    PROMPT_LINES_ENVELOPE,
+    PROMPT_ONE_PASS,
+    PROMPT_TRANSCRIBE,
+)
 
 
 @dataclass(frozen=True)
@@ -38,23 +46,20 @@ class ProviderInfo:
 
     ``key_field`` is the ``Settings`` attribute holding that provider's key;
     ``env_vars`` are the environment variables that override it, in precedence
-    order. ``counts_input_tokens`` records whether the service exposes a free
-    token-counting endpoint -- Gemini and Claude do, so their pre-flight
-    estimate measures the real image cost; OpenAI does not, so its estimate
-    covers the output side only and is presented as a floor, never as the
-    expected total. (After a run every provider reports real input tokens, so
-    the *actual* cost shown afterwards is complete for all three.)
-    """
+    order."""
 
     id: str
-    label: str            # user-facing name, e.g. "Anthropic Claude"
-    short_label: str      # for tight UI spots, e.g. "Claude"
+    label: str                  # user-facing name, e.g. "Anthropic Claude"
+    short_label: str            # for tight UI spots, e.g. "Claude"
+    company: str                # who sends the bill
     key_field: str
     env_vars: tuple[str, ...]
-    console_url: str      # where a user creates a key
+    console_url: str            # where a person creates a key ...
+    key_steps: tuple[str, ...]  # ... and how, step by step
+    billing_url: str            # where they add credit
     pricing_url: str
-    counts_input_tokens: bool = True
-    notes: str = ""
+    in_brief: str               # one line, for choosing between the services
+    cost_note: str              # what it costs, and what is done with the pages
 
 
 PROVIDERS: dict[str, ProviderInfo] = {
@@ -62,33 +67,77 @@ PROVIDERS: dict[str, ProviderInfo] = {
         id="gemini",
         label="Google Gemini",
         short_label="Gemini",
+        company="Google",
         key_field="api_key",
         env_vars=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         console_url="https://aistudio.google.com/apikey",
-        pricing_url="https://ai.google.dev/gemini-api/docs/pricing",
+        key_steps=(
+            "Open Google AI Studio with the link below, and sign in with a Google "
+            "account. Any Gmail address will do.",
+            "Agree to the terms if you are asked to.",
+            "Press “Create API key”. If Google has already made one for you, you can "
+            "use that.",
+            "Copy the key, a long row of letters and numbers, and paste it here.",
+        ),
+        billing_url="https://aistudio.google.com/apikey",
+        pricing_url="https://aistudio.google.com/docs/pricing",
+        in_brief="Free for up to about 500 pages a day. You need a Google account.",
+        cost_note=(
+            "Free for up to about 500 pages a day, without a credit card. For free "
+            "use, Google may keep your pages and use them to improve its products. "
+            "It doesn't if you turn on billing."
+        ),
     ),
     "anthropic": ProviderInfo(
         id="anthropic",
         label="Anthropic Claude",
         short_label="Claude",
+        company="Anthropic",
         key_field="anthropic_api_key",
         env_vars=("ANTHROPIC_API_KEY",),
-        console_url="https://console.anthropic.com/settings/keys",
+        console_url="https://platform.claude.com/keys/api-keys",
+        key_steps=(
+            "Open the Claude Console with the link below, and sign in or make an "
+            "account.",
+            "Under Billing, buy some credit. $5 is the least you can buy, and enough "
+            "for about 250 pages.",
+            "Under API keys, press “Create key”. If you are asked how you want to "
+            "connect, choose “Somewhere else”. Give the key any name.",
+            "Copy the key, which starts with sk-ant-, and paste it here.",
+        ),
+        billing_url="https://platform.claude.com/",
         pricing_url="https://claude.com/pricing#api",
+        in_brief="About 2 cents a page. You need an account with credit at Anthropic.",
+        cost_note=(
+            "About 2 cents a page, paid in advance to Anthropic. The Max and Team "
+            "subscriptions come with some credit for this; Pro doesn't."
+        ),
     ),
     "openai": ProviderInfo(
         id="openai",
-        label="OpenAI",
-        short_label="OpenAI",
+        label="OpenAI ChatGPT",
+        short_label="ChatGPT",
+        company="OpenAI",
         key_field="openai_api_key",
         env_vars=("OPENAI_API_KEY",),
         console_url="https://platform.openai.com/api-keys",
-        pricing_url="https://openai.com/api/pricing/",
-        counts_input_tokens=False,
-        notes=(
-            "OpenAI has no free token-counting endpoint, so the estimate "
-            "before a run covers output only and reads as a minimum; the "
-            "actual cost after a run is complete."
+        key_steps=(
+            "Open OpenAI's page for developers with the link below, and sign in or "
+            "make an account.",
+            "Under Billing, buy some credit.",
+            "Under API keys, press “Create new secret key”. Give the key any name.",
+            "Copy the key, which starts with sk-, and paste it here.",
+        ),
+        billing_url="https://platform.openai.com/settings/organization/billing",
+        pricing_url="https://developers.openai.com/api/docs/pricing",
+        in_brief=(
+            "Included in a ChatGPT plan such as Plus: just sign in. Or about 1½ cents a "
+            "page with a key."
+        ),
+        cost_note=(
+            "If you have a ChatGPT plan such as Plus, sign in with it. There is nothing "
+            "more to pay, and every page counts toward the limits of your plan. With a "
+            "key, it is about 1½ cents a page, paid in advance to OpenAI."
         ),
     ),
 }
@@ -102,132 +151,219 @@ def provider_info(provider: str | None) -> ProviderInfo:
     return PROVIDERS.get((provider or "").lower(), PROVIDERS[DEFAULT_PROVIDER])
 
 
-def provider_ids() -> list[str]:
-    return list(PROVIDERS)
+def provider_of_key(key: str) -> str:
+    """Which service a pasted key is for, or "" if it doesn't show."""
+    key = key.strip()
+    if key.startswith("sk-ant-"):
+        return "anthropic"
+    if key.startswith("sk-"):
+        return "openai"
+    if key.startswith("AIza"):
+        return "gemini"
+    return ""
 
 
 # --------------------------------------------------------------------------- #
-# Error classification (shared by every client)
+# What can go wrong
 # --------------------------------------------------------------------------- #
-# Substrings that mark a genuine authentication failure (bad/revoked/expired
-# key), independent of SDK and provider.
-_AUTH_MARKERS = (
-    "API_KEY_INVALID", "API KEY NOT VALID", "API KEY EXPIRED",
-    "PERMISSION_DENIED", "UNAUTHENTICATED", "UNAUTHORIZED",
-    "INVALID AUTHENTICATION", "INVALID_API_KEY", "INCORRECT API KEY",
-    "AUTHENTICATION_ERROR",
+class Trouble(Exception):
+    """Why a page wasn't read, in words for the person at the screen.
+
+    ``kind`` says what helps:
+
+    * ``offline``, ``busy``: it will pass. Wait a little and try again.
+    * ``slow_down``: too much in one minute. Wait ``wait`` seconds.
+    * ``tomorrow``: the day's share is used up.
+    * ``credit``, ``key``, ``model``, ``refused``: the person has to do something.
+      ``link`` may lead to where.
+    * ``page``: this page can't be read; the next one may be fine."""
+
+    def __init__(self, kind: str, message: str, *, wait: float = 0.0, link: str = ""):
+        super().__init__(message)
+        self.kind = kind
+        self.wait = wait
+        self.link = link
+
+
+# Words in an error that say the key itself is no good.
+_KEY_REFUSED = (
+    "api_key_invalid", "api key not valid", "api key expired", "reported as leaked",
+    "invalid_api_key", "incorrect api key", "authentication_error", "unauthenticated",
+)
+_NO_CREDIT = (
+    "credit balance is too low", "credit_balance_exhausted", "insufficient_quota",
+    "billing_not_active", "billing_error", "credits are depleted",
+)
+_SPENDING_LIMIT = (
+    "spend_limit", "usage_limit_exceeded", "usage limits", "spending cap", "spend cap",
+)
+_NO_SUCH_MODEL = (
+    "model_not_found", "not_found", "no longer available", "is not found",
+    "does not exist", "unknown model", "does not have access to model",
+    "in order to access this model",
 )
 
-# Substrings marking a model that can't be called (retired/renamed/not granted
-# for this key) -- as opposed to a key or network problem.
-_MODEL_GONE_MARKERS = (
-    "NOT_FOUND", "NO LONGER AVAILABLE", "IS NOT FOUND", "NOT SUPPORTED",
-    "DOES NOT EXIST", "UNKNOWN MODEL", "NOT FOUND FOR API VERSION",
-    "MODEL_NOT_FOUND", "DOES NOT HAVE ACCESS TO MODEL",
-)
 
-# Transient failures worth retrying with backoff: momentarily unavailable or
-# overloaded, a deadline, or a network blip -- common with large, dense images.
-_TRANSIENT_MARKERS = (
-    "UNAVAILABLE", "DEADLINE", "RESOURCE_EXHAUSTED", "INTERNAL", "OVERLOADED",
-    "TIMEOUT", "TIMED OUT", "TEMPORARILY", "CONNECTION", "RESET BY PEER",
-    "RATE_LIMIT", "RATE LIMIT",
-)
+def _causes(exc: BaseException) -> list[BaseException]:
+    """An exception and what led to it."""
+    chain: list[BaseException] = []
+    while exc is not None and exc not in chain:
+        chain.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    return chain
 
 
-def _status_code(exc: Exception):
-    """The HTTP status an SDK exception carries, whatever it calls it."""
-    return getattr(exc, "code", None) or getattr(exc, "status_code", None)
+def _status(exc: Exception) -> int:
+    """The HTTP status an SDK's exception carries, or 0 if no answer came."""
+    for name in ("status_code", "code"):
+        value = getattr(exc, name, None)
+        if isinstance(value, int):
+            return value
+    return 0
 
 
-def _blob(exc: Exception) -> str:
-    return f"{getattr(exc, 'message', '')} {exc}".upper()
+def error_body(exc: Exception) -> dict:
+    """What the service said about the error, as data."""
+    for name in ("body", "details"):  # Claude and ChatGPT; Gemini
+        body = getattr(exc, name, None)
+        if isinstance(body, dict):
+            inner = body.get("error")
+            return inner if isinstance(inner, dict) else body
+    return {}
 
 
-def is_auth_error(exc: Exception) -> bool:
-    """True only when an exception clearly means a bad/revoked key.
-
-    Deliberately conservative: a transient network error, a 5xx, or a 429
-    rate-limit must NOT be classified as 'invalid', or we would tell a user
-    their good key is dead."""
-    if _status_code(exc) in (401, 403):
-        return True
-    return any(m in _blob(exc) for m in _AUTH_MARKERS)
+def said_by_service(exc: Exception) -> str:
+    """The service's own sentence about an error, on one short line."""
+    body = error_body(exc)
+    text = str(body.get("message") or body.get("detail") or getattr(exc, "message", "") or exc)
+    text = " ".join(text.split("{", 1)[0].split())
+    return text if len(text) <= 200 else text[:199].rstrip() + "…"
 
 
-def is_model_unavailable(exc: Exception) -> bool:
-    """True when an error means the *model* is gone (vs. a key/network
-    problem), so a caller can fall back instead of failing the whole job."""
-    if _status_code(exc) == 404:
-        return True
-    return any(m in _blob(exc) for m in _MODEL_GONE_MARKERS)
-
-
-def is_transient(exc: Exception) -> bool:
-    """True for retryable service/timeout errors (503, deadline exceeded, 429,
-    5xx, network blips) -- but never for auth or model-gone."""
-    if is_auth_error(exc) or is_model_unavailable(exc):
-        return False
-    if _status_code(exc) in (408, 409, 429, 500, 502, 503, 504):
-        return True
-    blob = f"{getattr(exc, 'message', '')} {type(exc).__name__} {exc}".upper()
-    return any(m in blob for m in _TRANSIENT_MARKERS)
-
-
-def short_error(exc: Exception) -> str:
-    """A compact one-line version of an SDK error (drops the JSON blob)."""
-    code = _status_code(exc) or ""
-    msg = str(getattr(exc, "message", "") or exc).split("{", 1)[0].strip()
-    return f"{code} {msg}".strip()[:140] or "error"
-
-
-# A dense scan can legitimately take minutes, and a one-off 503/deadline
-# usually clears on a retry.
-MAX_RETRIES = 3
-RETRY_BASE_DELAY = 2.0          # seconds; doubles each attempt (2, 4, 8)
-REQUEST_TIMEOUT_S = 300.0       # 5 minutes, for slow/large images
-# Metadata calls (listing models) back an interactive control, so they get a
-# short deadline: a hung list must not freeze the Settings panel behind the
-# transcription timeout.
-METADATA_TIMEOUT_S = 20.0
-
-
-def transient_message(exc: Exception, label: str) -> str:
-    """Actionable guidance when retries are exhausted on a transient error."""
-    return (
-        f"{label} was unavailable or timed out ({short_error(exc)}). This often "
-        "happens with very large or dense images -- a high-resolution map or "
-        "scan is a common cause. Try again; if it keeps happening, lower 'Max "
-        "image dimension' in Advanced (e.g. 3000-4000) so each request is "
-        "lighter. For a printed page you can also use 'Printed only' mode, "
-        "which runs locally with no API call."
-    )
-
-
-def call_with_retries(fn, label: str):
-    """Run ``fn`` with exponential backoff on transient failures.
-
-    Shared by the Claude and OpenAI clients (Gemini has its own copy wired into
-    its model-fallback path). A retried success keeps a one-off timeout from
-    killing a long batch; anything non-transient is raised straight away."""
-    delay = RETRY_BASE_DELAY
-    for attempt in range(MAX_RETRIES + 1):
+def _wait_asked_for(exc: Exception, words: str) -> float:
+    """How many seconds the service asks us to wait, or 0 if it doesn't say."""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    for name, unit in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
         try:
-            return fn()
-        except Exception as exc:
-            if attempt >= MAX_RETRIES or not is_transient(exc):
-                raise
-            print(
-                f"WARNING: {label} call failed ({short_error(exc)}); retrying "
-                f"in {delay:.0f}s ({attempt + 1}/{MAX_RETRIES})…",
-                file=sys.stderr,
-            )
-            time.sleep(delay)
-            delay *= 2
+            return float(headers.get(name)) * unit
+        except (TypeError, ValueError):
+            pass  # not there, or a date
+    asked = re.search(r'"retrydelay": "([\d.]+)s"|retry in ([\d.]+)s', words)
+    return float(asked[1] or asked[2]) if asked else 0.0
+
+
+def _no_answer(exc: Exception, info: ProviderInfo) -> Trouble | None:
+    """The trouble behind an exception without an HTTP status, or ``None`` if it has
+    nothing to do with the connection."""
+    causes = _causes(exc)
+    names = [f"{type(e).__module__}.{type(e).__name__}" for e in causes]
+    if any(isinstance(e, ssl.SSLCertVerificationError) for e in causes):
+        return Trouble(
+            "refused",
+            f"A safe connection to {info.label} can't be made. A filter or virus scanner "
+            "on this network may be in the way. Please ask whoever looks after your "
+            "computers.",
+        )
+    unreachable = (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.ECONNREFUSED)
+    if any(
+        isinstance(e, socket.gaierror)
+        or isinstance(e, OSError) and e.errno in unreachable
+        or name.endswith((".ConnectError", ".ConnectTimeout"))
+        for e, name in zip(causes, names)
+    ):
+        return Trouble(
+            "offline",
+            f"{info.label} can't be reached. Is this computer connected to the internet?",
+        )
+    if any(
+        isinstance(e, (ConnectionError, TimeoutError))
+        or name.startswith(("httpx", "httpcore"))
+        or name.endswith((".APIConnectionError", ".APITimeoutError"))
+        for e, name in zip(causes, names)
+    ):
+        return Trouble("busy", f"{info.label} didn't answer in time.")
+    return None
+
+
+def trouble_from(exc: Exception, info: ProviderInfo, model: str = "") -> Trouble | None:
+    """What an SDK's exception means for the person. ``None`` if it isn't about the
+    service at all, but a mistake in this program.
+
+    Never blames the key for anything else: someone whose good key was called
+    invalid because the service was busy would go and make a new one."""
+    if isinstance(exc, Trouble):
+        return exc
+    status = _status(exc)
+    if not status:
+        return _no_answer(exc, info)
+    words = f"{exc} {json.dumps(error_body(exc), default=str)}".lower()
+    said = said_by_service(exc)
+    entry = pricing_for(model)
+    name = entry.label if entry else model
+
+    def has(marks: tuple[str, ...]) -> bool:
+        return any(mark in words for mark in marks)
+
+    if status == 401 or has(_KEY_REFUSED):
+        return Trouble(
+            "key",
+            f"{info.label} doesn't accept this key. It may have been mistyped, or have "
+            "expired. Paste a key that works. If you made this one just now, wait a "
+            "minute and try again.",
+            link=info.console_url,
+        )
+    if status == 402 or has(_NO_CREDIT):
+        return Trouble(
+            "credit",
+            f"Your {info.company} account has no credit left. Add some there, then try "
+            "again.",
+            link=info.billing_url,
+        )
+    if has(_SPENDING_LIMIT):
+        return Trouble(
+            "credit",
+            f"Your {info.company} account has reached its spending limit. Raise the limit "
+            f"there, or wait until it starts again. (It says: {said})",
+            link=info.billing_url,
+        )
+    if status == 429 and re.search(r"limit: 0\b", words):
+        return Trouble(
+            "model",
+            f"Google's free use doesn't include {name}. Choose another model in Advanced "
+            "settings, or turn on billing at Google.",
+            link=info.billing_url,
+        )
+    if status == 429 and has(("perday", "per day")):
+        return Trouble(
+            "tomorrow",
+            f"Your {info.company} key has read as many pages as it may in one day."
+            + (" Google starts counting again at midnight Pacific time."
+               if info.id == "gemini" else ""),
+        )
+    if status == 429:
+        return Trouble(
+            "slow_down",
+            f"{info.label} asks for a short break, after so many pages in one minute.",
+            wait=_wait_asked_for(exc, words),
+        )
+    if status == 404 or (status < 500 and has(_NO_SUCH_MODEL)):
+        return Trouble(
+            "model",
+            f"{info.label} doesn't offer {name or 'this model'} to your key. Choose another "
+            f"model in Advanced settings. (It says: {said})",
+        )
+    if status == 403 or "failed_precondition" in words:
+        return Trouble(
+            "refused", f"{info.label} doesn't let this key read pages. It says: {said}",
+            link=info.console_url,
+        )
+    if status in (408, 409) or status >= 500:
+        return Trouble("busy", f"{info.label} is too busy at the moment, or has a fault.")
+    return Trouble("page", f"{info.label} couldn't read this page. It says: {said}")
 
 
 # --------------------------------------------------------------------------- #
-# Parsing model replies
+# Reading model replies
 # --------------------------------------------------------------------------- #
 def strip_code_fence(text: str) -> str:
     """Drop a ```-fenced wrapper. Every provider is told not to use fences and
@@ -243,24 +379,46 @@ def strip_code_fence(text: str) -> str:
     return text
 
 
-def lines_from_json_text(text: str):
+def line_boxes_schema() -> dict:
+    """The JSON schema of a ``LineBoxes`` reply, in the strict form that Claude and
+    OpenAI want: no properties besides the ones it names."""
+    schema = LineBoxes.model_json_schema()
+    for part in (schema, *schema["$defs"].values()):
+        part["additionalProperties"] = False
+    return schema
+
+
+def _whole_items(text: str) -> list:
+    """The complete objects in a JSON list that breaks off somewhere."""
+    decoder = json.JSONDecoder()
+    items = []
+    at = text.find("[")
+    while at >= 0:
+        at = text.find("{", at)
+        if at < 0:
+            break
+        try:
+            item, at = decoder.raw_decode(text, at)
+            items.append(item)
+        except json.JSONDecodeError:
+            at += 1
+    return items
+
+
+def lines_from_json_text(text: str) -> list[LineBox]:
     """Line boxes from a raw JSON reply: a bare array, or the ``{"lines": [...]}``
     envelope the object-only structured-output modes produce, fenced or not.
 
-    The text path is a fallback behind each provider's schema-checked mode, so
-    it stays forgiving -- a malformed element is skipped rather than costing the
-    user the whole page."""
-    from .models import LineBox
-
+    Forgiving, because a page has been paid for: a malformed element is skipped,
+    and a reply that was cut off at the output limit gives the lines it does
+    hold. (The SDKs' own parsers raise on one, or return nothing.)"""
     text = strip_code_fence(text)
-    if not text:
-        return []
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return []
+        data = _whole_items(text)
     if isinstance(data, dict):
-        data = data.get("lines") or []
+        data = data.get("lines")
     if not isinstance(data, list):
         return []
     out = []
@@ -274,7 +432,179 @@ def lines_from_json_text(text: str):
 
 
 # --------------------------------------------------------------------------- #
-# Dispatch
+# What every client does
+# --------------------------------------------------------------------------- #
+# A dense page can legitimately take minutes.
+REQUEST_TIMEOUT_S = 300.0
+
+
+@dataclass
+class Answer:
+    """One reply, as each client reports it."""
+
+    text: str
+    input: int = 0     # tokens, as billed
+    output: int = 0    # without the thinking
+    thinking: int = 0
+    # It ended before it was finished, nearly always at the output limit. What it
+    # does hold is good; the rest is missing.
+    stopped_early: bool = False
+    declined: str = ""  # why the service wouldn't read the page, in its own words
+
+
+class Transcriber:
+    """A service that reads page images. A client only adds ``_send``."""
+
+    id = ""
+    # Added when lines are asked for. Claude and ChatGPT can only be held to answering
+    # with an object, not with a bare list.
+    envelope = PROMPT_LINES_ENVELOPE
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.info = provider_info(self.id)
+        # What has been billed so far. Only answers count: a request that failed
+        # isn't charged. Read live by the server.
+        self.usage_by_model: dict[str, TokenUsage] = {}
+        self.stopped_early = False  # whether the last answer did
+        self._withdrawn: set[str] = set()
+        self._plain: set[str] = set()  # models that don't know every setting
+
+    def _send(
+        self, model: str, prompt: str, image: bytes, mime: str, *, lines: bool, plain: bool
+    ) -> Answer:
+        """Ask once. With ``lines``, the answer is to be a list of ``LineBox``, in its
+        envelope if there is one. ``plain``: leave out the settings that some models
+        don't take."""
+        raise NotImplementedError
+
+    @property
+    def usage(self) -> TokenUsage:
+        return sum(self.usage_by_model.values(), TokenUsage())
+
+    @property
+    def model(self) -> str:
+        """The model that reads now: the one the person has chosen, or else the best
+        value there is."""
+        return self._models()[0]
+
+    def _models(self) -> list[str]:
+        chosen = self.settings.chosen_models.get(self.id)
+        if chosen:
+            return [chosen]
+        listed = [m.model for m in catalog_for(self.id)]
+        return [m for m in listed if m not in self._withdrawn] or listed
+
+    def _counts_as(self, model: str) -> str:
+        """The name its use is noted under, which is what its price goes by."""
+        return model
+
+    # ``note`` is added to what is asked, for a page that needs it.
+    def transcribe_text(self, image: bytes, mime: str = "image/jpeg", note: str = "") -> str:
+        """The text of a page."""
+        return self._ask(PROMPT_TRANSCRIBE + note, image, mime).strip()
+
+    def detect_lines(
+        self, image: bytes, mime: str = "image/jpeg", note: str = ""
+    ) -> list[LineBox]:
+        """Its lines, to know where each one is."""
+        return self._ask_for_lines(PROMPT_DETECT + note, image, mime)
+
+    def transcribe_with_boxes(
+        self, image: bytes, mime: str = "image/jpeg", note: str = ""
+    ) -> list[LineBox]:
+        """Both at once."""
+        return self._ask_for_lines(PROMPT_ONE_PASS + note, image, mime)
+
+    def _ask_for_lines(self, prompt: str, image: bytes, mime: str) -> list[LineBox]:
+        return lines_from_json_text(
+            self._ask(prompt + self.envelope, image, mime, lines=True)
+        )
+
+    def _ask(self, prompt: str, image: bytes, mime: str, lines: bool = False) -> str:
+        """Send one request, and raise ``Trouble`` if it fails. When a model has been
+        withdrawn and the person hadn't asked for it by name, the next one takes
+        over: which model reads is not something they should have to know about."""
+        models = self._models()
+        for model in models:
+            try:
+                answer = self._send_as_it_takes(model, prompt, image, mime, lines=lines)
+            except Exception as exc:
+                trouble = trouble_from(exc, self.info, model)
+                if trouble is None:
+                    raise
+                if trouble.kind == "model" and model != models[-1]:
+                    self._withdrawn.add(model)
+                    continue
+                raise trouble from exc
+            self.usage_by_model.setdefault(self._counts_as(model), TokenUsage()).add(
+                input=answer.input, output=answer.output, thinking=answer.thinking
+            )
+            self.stopped_early = answer.stopped_early
+            if answer.declined and not answer.text.strip():
+                raise Trouble(
+                    "page",
+                    f"{self.info.label} declined to read this page ({answer.declined}).",
+                )
+            return answer.text
+        raise AssertionError("unreachable")
+
+    def _send_as_it_takes(self, model: str, *what, lines: bool) -> Answer:
+        """``_send``, once more without the finer settings if it turns out that the
+        model, which can be any that a person has typed in, doesn't take them."""
+        plain = model in self._plain
+        try:
+            return self._send(model, *what, lines=lines, plain=plain)
+        except Exception as exc:
+            trouble = trouble_from(exc, self.info, model)
+            if plain or _status(exc) != 400 or trouble.kind != "page":
+                raise
+        answer = self._send(model, *what, lines=lines, plain=True)
+        self._plain.add(model)
+        return answer
+
+
+def on_plan(settings: Settings) -> bool:
+    """Whether ChatGPT is asked on the person's own plan (see ``chatgpt_plan``)."""
+    return settings.provider == "openai" and settings.chatgpt_plan
+
+
+def is_ready(settings: Settings) -> bool:
+    """Whether the service that is set can be asked: with a key, or signed in."""
+    if on_plan(settings):
+        from . import chatgpt_plan
+
+        return chatgpt_plan.signed_in()
+    return bool(settings.resolved_api_key())
+
+
+def make_provider(settings: Settings) -> Transcriber:
+    """The client for the service that is set. Raises ``Trouble`` if it isn't ready."""
+    info = provider_info(settings.provider)
+    if on_plan(settings):
+        from . import chatgpt_plan
+
+        return chatgpt_plan.Client(settings)
+    if not settings.resolved_api_key():
+        raise Trouble(
+            "key", f"There is no key for {info.label} yet. Paste one in step 1.",
+            link=info.console_url,
+        )
+    return _client_module(info.id).Client(settings)
+
+
+def _client_module(provider: str):
+    if provider == "anthropic":
+        from . import anthropic_client as module
+    elif provider == "openai":
+        from . import openai_client as module
+    else:
+        from . import gemini_client as module
+    return module
+
+
+# --------------------------------------------------------------------------- #
+# Checking a key
 # --------------------------------------------------------------------------- #
 @dataclass
 class KeyStatus:
@@ -285,55 +615,29 @@ class KeyStatus:
     provider: str = ""
 
 
-def make_provider(settings: Settings):
-    """Build the client for the configured provider.
-
-    Raises ``RuntimeError`` with a provider-specific message when no key is
-    set, which the server turns into a 400 the Settings panel can act on."""
-    pid = provider_info(settings.provider).id
-    if pid == "anthropic":
-        from .anthropic_client import AnthropicProvider
-
-        return AnthropicProvider(settings)
-    if pid == "openai":
-        from .openai_client import OpenAIProvider
-
-        return OpenAIProvider(settings)
-    from .gemini_client import GeminiProvider
-
-    return GeminiProvider(settings)
-
-
 def check_api_key(settings: Settings) -> KeyStatus:
-    """Verify the active provider's stored key without spending generation
-    quota, so a revoked or mistyped key surfaces in Settings rather than
-    mid-transcription. Every provider exposes a free "list models" call, which
-    is what each client's probe uses."""
+    """Verify the active provider's key without spending anything, so a revoked or
+    mistyped one surfaces when it is pasted and not in the middle of a batch. Every
+    service lets one list its models for free, which is what ``probe_key`` does."""
     info = provider_info(settings.provider)
-    if not settings.resolved_api_key():
-        return KeyStatus("no_key", "No API key is stored.", info.id)
-
-    if info.id == "anthropic":
-        from .anthropic_client import probe_key
-    elif info.id == "openai":
-        from .openai_client import probe_key
-    else:
-        from .gemini_client import probe_key
-
+    key = settings.resolved_api_key()
+    if not is_ready(settings):
+        return KeyStatus("no_key", "There is no key yet.", info.id)
     try:
-        probe_key(settings.resolved_api_key())
-        return KeyStatus("valid", "Key verified -- it's active.", info.id)
+        if on_plan(settings):
+            from . import chatgpt_plan
+
+            chatgpt_plan.offered_models()
+        else:
+            _client_module(info.id).probe_key(key)
     except Exception as exc:  # noqa: BLE001 -- classify, never propagate
-        if is_auth_error(exc):
-            return KeyStatus(
-                "invalid",
-                f"This {info.short_label} key was rejected -- it may have been "
-                "revoked, expired, or mistyped. Paste a current key.",
-                info.id,
-            )
+        trouble = trouble_from(exc, info)
+        if trouble and trouble.kind in ("key", "refused"):
+            return KeyStatus("invalid", str(trouble), info.id)
         return KeyStatus(
             "unknown",
-            "Couldn't verify the key right now (a network or service issue); "
-            "it may still be fine.",
+            f"The key couldn't be checked, because {info.label} can't be reached right "
+            "now. It may still be fine.",
             info.id,
         )
+    return KeyStatus("valid", f"Connected to {info.label}.", info.id)

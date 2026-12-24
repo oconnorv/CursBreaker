@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from cursbreaker.models import TokenUsage
+from cursbreaker.models import OcrWord, PageResult, PixelBox, TokenUsage, TranscribedLine
 
 
 def test_add_response_from_sdk_object():
@@ -90,3 +90,65 @@ def test_cost_bills_thinking_at_the_output_rate():
 
 def test_cost_zero_prices_is_zero():
     assert TokenUsage(input=999, output=999, thinking=999).cost(0.0, 0.0) == 0.0
+
+
+# --- pages and lines ----------------------------------------------------- #
+BOX = PixelBox(x0=10, y0=20, x1=110, y1=40)
+
+
+def _page(*lines):
+    return PageResult(image_name="p.png", width=200, height=100, lines=list(lines), plain_text="")
+
+
+def test_a_line_says_why_it_needs_a_look():
+    unsure = [OcrWord(text="x", box=BOX, confidence=60)]
+    for expected, facts in {
+        "": {"second_reading": "read differently"},
+        "extra": {"is_extra": True, "position_estimated": True},
+        "position": {"position_estimated": True, "words": unsure},
+        "unsure": {"words": unsure},
+    }.items():
+        line = TranscribedLine(text="x", box=BOX, **facts)
+        assert line.doubt == expected
+        assert line.model_copy(update={"checked": True}).doubt == ""
+
+
+def test_text_is_rebuilt_from_the_lines():
+    def line(text, **facts):
+        return TranscribedLine(text=text, box=BOX, **facts)
+
+    page = _page(
+        line("LETTERHEAD", is_extra=True), line("Dear Sir,", new_paragraph=True),
+        line(""), line("I write to you", new_paragraph=True), line("in haste."),
+        line("page 7", is_extra=True, checked=True),
+    )
+    # No blank line before the first, and nothing of the emptied or unchecked ones.
+    assert page.text_from_lines() == "Dear Sir,\n\nI write to you\nin haste.\npage 7"
+    assert page.progress() == {"lines": 5, "checked": 1, "doubts": 1}
+
+
+def test_a_paragraph_or_column_outlives_its_first_line():
+    """People empty lines and delete them. What began there begins one line later."""
+    def line(text, **facts):
+        return TranscribedLine(text=text, box=BOX, **facts)
+
+    page = _page(
+        line("first"), line("", new_paragraph=True), line("second"),
+        line("", new_block=True, new_paragraph=True), line(" "), line("third"), line("fourth"),
+    )
+    assert page.text_from_lines() == "first\n\nsecond\n\nthird\nfourth"
+    kept = page.lines_without(lambda line: not line.text.strip())
+    assert [(l.text, l.new_paragraph, l.new_block) for l in kept] == [
+        ("first", False, False), ("second", True, False), ("third", True, True), ("fourth", False, False),
+    ]
+    assert not page.lines[2].new_paragraph  # the page itself is as it was
+
+
+def test_a_page_can_be_measured_in_pixels_of_another_size():
+    words = [OcrWord(text="x", box=PixelBox(x0=10, y0=20, x1=60, y1=40), confidence=95)]
+    page = _page(TranscribedLine(text="x", box=BOX, words=words))
+    double = page.resized(400, 300)
+    assert (double.width, double.height) == (400, 300)
+    assert double.lines[0].box == PixelBox(x0=20, y0=60, x1=220, y1=120)
+    assert double.lines[0].words[0].box == PixelBox(x0=20, y0=60, x1=120, y1=120)
+    assert page.lines[0].box == BOX  # the original is untouched

@@ -1,12 +1,15 @@
-"""WCAG 2.1 AAA guards for the static UI.
+"""Guards for the accessibility of the page (WCAG 2.2, up to level AAA).
 
 The contrast checks parse the real colour tokens out of styles.css and compute
 the ratios, so a future colour tweak that drops below the AAA 7:1 threshold fails
-here rather than shipping. The structural checks lock in the non-contrast AAA
-work (target size, abbreviation expansions, landmarks, plain-language glossary).
+here rather than shipping. The others lock in what can be seen in the files: names for
+everything, target size, text that can be enlarged, abbreviations, landmarks, a
+glossary in plain language. What only shows in a browser is listed, with how to check
+it, in docs/accessibility.md.
 """
 import re
 
+import lxml.html
 from fastapi.testclient import TestClient
 
 from cursbreaker.server import app
@@ -60,59 +63,127 @@ def _html():
     return client.get("/").text
 
 
-# --- 1.4.6 Contrast (Enhanced) ------------------------------------------- #
-def test_status_and_text_colors_meet_aaa_7to1_both_themes():
+def _page():
+    return lxml.html.fromstring(_html())
+
+
+# --- 1.4.6 Contrast (Enhanced), 1.4.11 Non-text Contrast ----------------- #
+def test_colors_have_enough_contrast_in_both_themes():
     css = _css()
-    for selector in (":root", '[data-theme="light"]'):
-        v = _theme_vars(css, selector)
-        panel, panel2 = v["panel"], v["panel-2"]
-        # Each pair is (foreground, background) as actually composited in the UI.
-        pairs = {
-            "body text on panel": (v["text"], panel),
-            "body text on panel-2": (v["text"], panel2),
-            "muted on panel": (v["muted"], panel),
-            "muted on panel-2": (v["muted"], panel2),
-            "link on panel": (v["link"], panel),
-            "link on panel-2": (v["link"], panel2),
-            # status chips: the ink sits on a translucent tint of --ok/--err.
-            "badge.ok ink": (v["ok-ink"], _over(v["ok"], 0.16, panel)),
-            "badge.warn ink": (v["err-ink"], _over(v["err"], 0.16, panel)),
-            "key-info.ok ink": (v["ok-ink"], _over(v["ok"], 0.12, panel)),
-            "key-info.warn ink": (v["err-ink"], _over(v["err"], 0.12, panel)),
-            "result .err ink": (v["err-ink"], panel2),
-        }
-        for label, (fg, bg) in pairs.items():
-            r = _ratio(fg, bg)
-            assert r >= AAA_NORMAL, f"{selector} {label}: {r:.2f}:1 < {AAA_NORMAL}:1"
+    for theme in (":root", '[data-theme="light"]'):
+        v = _theme_vars(css, theme)
+        for behind in ("bg", "panel", "panel-2"):
+            for text in ("text", "muted", "link", "ok-ink", "err-ink"):
+                r = _ratio(v[text], v[behind])
+                assert r >= AAA_NORMAL, f"{theme} {text} on {behind}: {r:.2f}:1"
+            # Around fields and buttons, the mark of where the keyboard is, and the
+            # filling of a button or of the progress bar.
+            for mark in ("line", "focus", "primary"):
+                r = _ratio(v[mark], v[behind])
+                assert r >= 3, f"{theme} {mark} on {behind}: {r:.2f}:1"
+        r = _ratio(v["on-primary"], v["primary"])
+        assert r >= AAA_NORMAL, f"{theme} text on the main buttons: {r:.2f}:1"
+
+
+def test_every_color_is_one_of_those():
+    """The check above only helps if nothing brings in a colour of its own. What may:
+    the logo, shadows, and the marks on the scan, which are checked below."""
+    css = _css()
+    rules = css[css.index("html {"):]
+    for rule in re.findall(r"[^{}]+\{[^{}]*#[0-9a-f]{3,6}[^{}]*\}", rules):
+        assert re.search(r"\.(logo|review-sheet|strip)\b", rule), rule
 
 
 # --- 1.4.6, applied: links must actually use the AAA --link token -------- #
-def test_inline_links_use_the_link_token_not_the_browser_default():
-    """A 7:1 --link token only helps if links actually use it. An <a> in a
-    container with no link-colour rule falls back to the user-agent default
-    (#0000EE, ~1.7:1 on the dark panel -- and #551A8B, ~1.5:1, once visited),
-    both well under AAA. So every text container that can render an <a> must
-    colour it with var(--link)."""
+def test_links_use_the_link_token_not_the_browser_default():
+    """A 7:1 --link token only helps if links actually use it. The user-agent default
+    (#0000EE, ~1.7:1 on the dark panel -- and #551A8B, ~1.5:1, once visited) is well
+    under AAA. So one rule colours every link, wherever it is."""
     css = _css()
-    for container in (".hint", ".estimate-info", ".token-text", ".credits",
-                      ".keyhelp-body"):
-        m = re.search(re.escape(container) + r" a\b[^{]*\{[^}]*\}", css)
-        assert m, f"{container} a: no link-colour rule (falls back to UA default)"
-        assert "var(--link)" in m.group(0), f"{container} a must use var(--link)"
+    assert re.search(r"^a \{ color: var\(--link\); text-decoration: underline;", css, re.M)
+    assert not re.search(r"\ba:visited", css)
+
+
+# --- 1.4.4 Resize Text --------------------------------------------------- #
+def test_text_follows_the_size_that_is_set_in_the_browser():
+    """Someone who has set their browser to large letters gets them here too. Sizes in
+    pixels would ignore that."""
+    css = _css()
+    sizes = re.findall(r"(?:font-size: |font: [^;]*?)([\d.]+)(rem|em|px|pt|%)", css)
+    assert len(sizes) > 15
+    assert not [size for size in sizes if size[1] in ("px", "pt")]
+    # ... and can choose larger ones on the page itself.
+    for size in ("large", "largest"):
+        assert re.search(rf'html\[data-text="{size}"\] {{ font-size: 1[4-9]\d%', css)
+        assert _page().xpath(f"//input[@name='text'][@value='{size}']")
 
 
 # --- 2.5.5 Target Size (Enhanced) ---------------------------------------- #
 def test_interactive_targets_are_at_least_44px():
     css = _css()
-    # Every interactive control reserves a >=44px hit area.
-    def block(selector):
-        i = css.index(selector)
-        return css[i: css.index("}", i)]
-    for selector in (".btn {", ".theme-seg {", ".staged .rm {", ".skip-link {",
-                     ".disclosure {", ".advanced summary"):
-        assert "min-height: 44px" in block(selector), f"{selector} missing 44px target"
-    # Form fields too.
-    assert "min-height: 44px" in block("input[type=text]")
+    for selector in (
+        ".skip-link {", ".btn {", "input[type=text], input[type=number], select, textarea {",
+        ".choice {", ".checks label {", "summary {", ".rm {", ".back {", ".earlier-list a {",
+        ".download-list a {", ".folder-item {", ".line-checked {",
+    ):
+        start = css.index("\n" + selector)
+        assert "min-height: 44px" in css[start: css.index("}", start)], selector
+
+
+# --- 1.3.1, 4.1.2: names for everything ---------------------------------- #
+def test_every_field_and_button_has_a_name():
+    page = _page()
+    named = set(page.xpath("//label/@for"))
+    fields = page.xpath("//input[not(@hidden)] | //select | //textarea")
+    assert len(fields) > 25
+    for field in fields:
+        assert (
+            field.get("id") in named or field.get("aria-label") or field.xpath("ancestor::label")
+        ), lxml.html.tostring(field)
+    # A few get their words from a script, before they are shown.
+    filled = {"carry-on", "review-switch-text"}
+    for button in page.xpath("//button"):
+        assert (
+            button.text_content().strip() or button.get("aria-label") or button.get("id") in filled
+        ), lxml.html.tostring(button)
+    for group in page.xpath("//fieldset"):
+        assert group.xpath("./legend"), group.get("id")
+
+
+def test_what_describes_something_is_there():
+    page = _page()
+    ids = page.xpath("//@id")
+    assert len(ids) == len(set(ids))
+    pointers = page.xpath("//@aria-labelledby | //@aria-describedby | //label/@for")
+    assert len(pointers) > 25
+    for pointer in pointers:
+        assert set(pointer.split()) <= set(ids), pointer
+
+
+def test_every_window_has_a_title():
+    dialogs = _page().xpath("//dialog")
+    assert len(dialogs) >= 5
+    for dialog in dialogs:
+        (heading,) = dialog.xpath(f".//h2[@id='{dialog.get('aria-labelledby')}']")
+        assert heading is not None
+
+
+# --- 3.2.5 Change on Request --------------------------------------------- #
+def test_links_say_when_they_open_a_new_tab():
+    page = _page()
+    (footer,) = page.xpath("//footer")
+    assert "These links open in a new tab." in footer.text_content()
+    filled = {"key-link", "waiting-link"}  # by a script
+    links = page.xpath("//a[@target='_blank'][not(ancestor::footer)]")
+    for link in links:
+        assert link.get("id") in filled or "(in a new tab)" in link.text_content()
+    for name in ("app.js", "settings.js"):
+        script = client.get(f"/static/{name}").text
+        for link in re.findall(r'target="_blank".*', script):
+            assert "(in a new tab)" in link, link
+        for wanted in filled:
+            for text in re.findall(rf'\$\("{wanted}"\)\.textContent = ([^;]*);', script, re.S):
+                assert "(in a new tab)" in text
 
 
 # --- 3.1.4 Abbreviations ------------------------------------------------- #
@@ -135,8 +206,54 @@ def test_page_has_explicit_landmark_roles():
 # --- 3.1.3 / 3.1.5 plain-language support -------------------------------- #
 def test_plain_language_glossary_present():
     html = _html()
-    assert 'class="glossary"' in html
     assert "Glossary" in html
+    (glossary,) = _page().xpath("//*[contains(@class, 'glossary')]")
     # Defines the core terms a newcomer wouldn't know.
-    for term in ("Handwriting transcription", "Bounding box", "API key", "Token"):
-        assert f"<dt>{term}</dt>" in html or f">{term}</dt>" in html
+    terms = [term.text_content() for term in glossary.xpath(".//dt")]
+    for term in ("Handwriting transcription", "AI service", "Bounding box", "API key", "Token"):
+        assert term in terms
+
+
+# --- the correction screen ------------------------------------------------ #
+def _review_js():
+    return client.get("/static/review.js").text
+
+
+def test_correction_screen_controls_are_named():
+    (dialog,) = lxml.html.fromstring(_html()).xpath("//dialog[@id='review']")
+    assert dialog.get("aria-labelledby") == "review-title"
+    controls = dialog.xpath(".//button | .//select | .//*[@tabindex]")
+    assert len(controls) >= 8
+    for control in controls:
+        if control.get("id") != "review-switch-text":  # says which text it brings back
+            assert control.get("aria-label") or control.text_content().strip(), control.get("id")
+    # Each line's text field and its group of buttons say which line they are for.
+    assert _review_js().count('setAttribute("aria-label", `Line ${i + 1}`)') == 2
+
+
+def test_correction_screen_announces_saving_and_trouble():
+    html = _html()
+    assert 'id="review-status" role="status"' in html
+    # "Saving..." comes and goes with every pause in typing: shown, not read out.
+    assert 'id="review-saving" aria-hidden="true"' in html
+
+
+def test_marks_on_the_scan_can_be_told_apart():
+    """1.4.11: they show on white and on aged paper, and 1.4.1: lines that need a
+    look are dashed and say so in words, not only in another colour."""
+    css = _css()
+    marks = re.findall(r"\.review-sheet [^{]*\{[^}]*stroke: (#[0-9a-f]{6})", css)
+    assert len(marks) == 3
+    for paper in ("#ffffff", "#e6d5b0"):
+        for mark in marks:
+            assert _ratio(_rgb(mark), _rgb(paper)) >= 3, f"{mark} on {paper}"
+    assert re.search(r"\.review-sheet \.doubtful \{[^}]*stroke-dasharray", css)
+    assert _review_js().count("<b>Needs a look:</b>") == 4
+
+
+def test_drawing_a_box_does_not_take_a_mouse():
+    html, js = _html(), _review_js()
+    assert "By keyboard: arrow keys move the box" in html
+    assert "drawWithKeys" in js
+    # 2.5.7: nor dragging. Two clicks do the same.
+    assert "or click two opposite corners" in html

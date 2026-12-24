@@ -51,6 +51,18 @@ PROMPT_ONE_PASS = (
     "fences."
 )
 
+# Appended to each of these for a page with writing at right angles to the rest,
+# which is looked at twice: as it is, and turned (see ``crossing``).
+UPSIDE_DOWN = "UPSIDE DOWN"
+NOTHING_THERE = "NONE"
+NOTE_CROSSED = (
+    " Some of the writing on this sheet is at right angles to the rest: it crosses "
+    "the other lines or runs along an edge. Leave out everything that runs up or "
+    "down this image; it is transcribed separately, with the sheet turned. If the "
+    f"lines that run from left to right are upside down, answer only {UPSIDE_DOWN}. "
+    f"If no lines run from left to right, answer only {NOTHING_THERE}."
+)
+
 # Appended for providers whose structured-output mode returns a JSON *object*
 # rather than a bare array (Claude and OpenAI both wrap the list in a field).
 PROMPT_LINES_ENVELOPE = (

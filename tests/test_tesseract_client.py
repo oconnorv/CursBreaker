@@ -1,347 +1,223 @@
+import shutil
 import sys
-import types
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from cursbreaker import tesseract_client
-from cursbreaker.config import Settings
 from cursbreaker.models import PixelBox, TranscribedLine
 
-
-def _install_fake_pytesseract(
-    monkeypatch, *, version="5.3.0", langs=("eng",), version_error=None
-):
-    """Install a stand-in ``pytesseract`` module so tests need no real engine."""
-    mod = types.ModuleType("pytesseract")
-
-    class TesseractNotFoundError(Exception):
-        pass
-
-    mod.TesseractNotFoundError = TesseractNotFoundError
-    mod.pytesseract = types.SimpleNamespace(tesseract_cmd="tesseract")
-
-    def get_tesseract_version():
-        if version_error is not None:
-            raise version_error
-        return version
-
-    mod.get_tesseract_version = get_tesseract_version
-    mod.get_languages = lambda config="": list(langs)
-    monkeypatch.setitem(sys.modules, "pytesseract", mod)
-    tesseract_client._PROBE_CACHE.clear()
-    return mod
+ROOT = Path(__file__).resolve().parents[1]
+LINES = ("Hello world", "Second line here")
 
 
-def _printed_page(size=(800, 200), lines=("Hello world", "Second line here")):
+@pytest.fixture
+def engine():
+    if not tesseract_client.is_available():
+        pytest.skip("no Tesseract for this computer")
+
+
+def _printed_page(size=(800, 200), lines=LINES, x=30, y=30):
     img = Image.new("RGB", size, "white")
-    draw = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype(
-            "src/cursbreaker/fonts/DejaVuSans.ttf", 36
-        )
-    except OSError:
-        font = ImageFont.load_default()
-    y = 30
-    for line in lines:
-        draw.text((30, y), line, fill="black", font=font)
-        y += 60
+    _print(img, x, y, lines)
     return img
 
 
-def test_is_available_true_in_this_environment():
-    # Tesseract is installed in dev; the test environment must surface that.
-    # If this ever fails locally because Tesseract isn't installed, skip.
-    if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
-    assert tesseract_client.is_available() is True
+def _print(img, x, y, lines, size=36, step=60):
+    font = ImageFont.truetype(str(ROOT / "src/cursbreaker/fonts/DejaVuSans.ttf"), size)
+    for n, line in enumerate(lines):
+        ImageDraw.Draw(img).text((x, y + n * step), line, fill="black", font=font)
 
 
-def test_available_languages_includes_english():
-    if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
-    langs = tesseract_client.available_languages()
-    assert "eng" in langs
+# --- the engine and its languages ------------------------------------------ #
+
+def test_status_says_what_it_can_read(engine):
+    """Everything comes with the app: nothing was installed or set for this test."""
+    st = tesseract_client.status()
+    assert st.installed and not st.error
+    assert st.version[0].isdigit()
+    assert st.languages == ["eng"]
 
 
-def test_transcribe_page_returns_real_word_boxes():
-    if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
-    img = _printed_page()
-    lines = tesseract_client.transcribe_page(img)
-    assert len(lines) >= 1
-    # Every line should carry real per-word data, not the proportional fallback.
+def test_without_the_engine_the_error_says_what_to_do(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tesserocr", None)
+    assert not tesseract_client.is_available()
+    with pytest.raises(RuntimeError, match="Install CursBreaker again"):
+        tesseract_client.require_available()
+
+
+@pytest.mark.parametrize("system, release, machine, reason", [
+    ("darwin", "23.6.0", "arm64", "macOS 15"),
+    ("darwin", "24.1.0", "arm64", "Install CursBreaker again"),
+    ("win32", "11", "ARM64", "ARM64"),
+    ("win32", "11", "AMD64", "Install CursBreaker again"),
+    ("linux", "6.8.0-1028-aws", "x86_64", "Install CursBreaker again"),
+])
+def test_where_there_is_no_engine_the_error_names_the_reason(monkeypatch, system, release, machine, reason):
+    """The same computers as in pyproject.toml. Installing again doesn't help there."""
+    monkeypatch.setitem(sys.modules, "tesserocr", None)
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(tesseract_client.platform, "release", lambda: release)
+    monkeypatch.setattr(tesseract_client.platform, "machine", lambda: machine)
+    assert reason in tesseract_client.status().error
+
+
+def test_people_can_add_languages(engine):
+    """A second language is made from the English data, under another name."""
+    folder = tesseract_client.languages_dir()
+    folder.mkdir(parents=True)
+    ours = ROOT / "src/cursbreaker/tessdata/eng.traineddata"
+    shutil.copy(ours, folder / "xyz.traineddata")
+    shutil.copy(ours, folder / "osd.traineddata")  # not a language
+    assert tesseract_client.status().languages == ["eng", "xyz"]
+    page = _printed_page()
+    expected = [line.text for line in tesseract_client.transcribe_page(page)]
+    # The second one needs data from two folders at once.
+    for lang in ("xyz", "eng+xyz", " eng + xyz ", ""):
+        assert [line.text for line in tesseract_client.transcribe_page(page, lang=lang)] == expected
+
+
+def test_a_missing_language_is_named(engine):
+    with pytest.raises(RuntimeError) as e:
+        tesseract_client.transcribe_page(_printed_page(), lang="eng+fra")
+    assert "fra.traineddata" in str(e.value) and "eng.traineddata" not in str(e.value)
+    assert str(tesseract_client.languages_dir()) in str(e.value)
+
+
+def test_a_damaged_language_file_is_named(engine):
+    folder = tesseract_client.languages_dir()
+    folder.mkdir(parents=True)
+    (folder / "bad.traineddata").write_bytes(b"not what it should be")
+    with pytest.raises(RuntimeError, match="bad") as e:
+        tesseract_client.transcribe_page(_printed_page(), lang="bad")
+    assert str(folder) in str(e.value)
+    # And it can go on in another language.
+    assert tesseract_client.transcribe_page(_printed_page())
+
+
+# --- reading --------------------------------------------------------------- #
+
+def test_transcribe_page_returns_real_word_boxes(engine):
+    lines = tesseract_client.transcribe_page(_printed_page())
+    assert [line.text for line in lines] == list(LINES)
     for line in lines:
-        assert line.words is not None
-        assert len(line.words) >= 1
-        # Word boxes sit inside the line box (within rounding).
+        assert " ".join(w.text for w in line.words) == line.text
         for w in line.words:
-            assert w.box.x0 >= line.box.x0 - 1
-            assert w.box.x1 <= line.box.x1 + 1
-            assert w.box.y0 >= line.box.y0 - 1
-            assert w.box.y1 <= line.box.y1 + 1
-            # Confidence is a real engine number, not the nominal 95 default.
+            assert line.box.x0 <= w.box.x0 < w.box.x1 <= line.box.x1
+            assert line.box.y0 <= w.box.y0 < w.box.y1 <= line.box.y1
             assert 0 <= w.confidence <= 100
-    # And the text actually says what we drew.
-    joined = " ".join(l.text for l in lines).lower()
-    assert "hello" in joined and "world" in joined
+    # The words are where they were drawn: the first line at 30, the second 60 below.
+    assert all(abs(line.box.x0 - 30) < 8 for line in lines)
+    assert 52 <= lines[1].box.y0 - lines[0].box.y0 <= 68
 
 
-def test_transcribe_region_offsets_coordinates():
-    if not tesseract_client.is_available():
-        pytest.skip("Tesseract binary not installed")
-    # Crop and ask the OCR to report coordinates in page space.
+def test_transcribe_region_offsets_coordinates(engine):
     img = _printed_page()
-    crop = img.crop((20, 20, 500, 100))
-    lines = tesseract_client.transcribe_region(crop, offset=(20, 20))
-    assert lines
-    # The lowest x in any returned word should be >= the offset we passed in.
-    min_x = min(w.box.x0 for l in lines for w in (l.words or []))
-    assert min_x >= 20
+    whole = tesseract_client.transcribe_region(img)[0]
+    piece = tesseract_client.transcribe_region(img.crop((20, 20, 500, 85)), offset=(20, 20))[0]
+    assert piece.text == whole.text
+    for corner in ("x0", "y0", "x1", "y1"):
+        assert abs(getattr(piece.box, corner) - getattr(whole.box, corner)) <= 3
 
 
-def test_status_wrapper_missing(monkeypatch):
-    # `import pytesseract` failing must be reported as a *wrapper* problem,
-    # not sent down the "install the engine" path.
-    monkeypatch.setitem(sys.modules, "pytesseract", None)
-    tesseract_client._PROBE_CACHE.clear()
-    st = tesseract_client.status(force=True)
-    assert st.wrapper_present is False
-    assert st.installed is False
-    assert "pytesseract" in (st.error or "")
+@pytest.mark.parametrize("mode", ["1", "L", "P", "LA", "RGBA", "CMYK"])
+def test_any_kind_of_image(engine, mode):
+    lines = tesseract_client.transcribe_page(_printed_page().convert(mode))
+    assert [line.text for line in lines] == list(LINES)
 
 
-def test_status_binary_missing(monkeypatch):
-    # Wrapper present, but the engine version probe fails -> *binary* problem.
-    _install_fake_pytesseract(monkeypatch, version_error=RuntimeError("nope"))
-    st = tesseract_client.status(force=True)
-    assert st.wrapper_present is True
-    assert st.binary_found is False
-    assert st.installed is False
-    assert st.error and "engine not found" in st.error.lower()
+def test_an_empty_page(engine):
+    assert tesseract_client.transcribe_page(Image.new("RGB", (600, 800), "white")) == []
 
 
-def test_status_ok_reports_version_and_languages(monkeypatch):
-    _install_fake_pytesseract(monkeypatch, version="5.3.1", langs=("eng", "fra"))
-    st = tesseract_client.status(force=True)
-    assert st.installed is True and st.binary_found is True
-    assert st.version == "5.3.1"
-    assert "eng" in st.languages and "fra" in st.languages
+def test_a_page_too_large_for_the_engine_is_explained(engine):
+    with pytest.raises(RuntimeError, match="40000 by 30 pixels"):
+        tesseract_client.transcribe_page(Image.new("L", (40000, 30), 255))
 
 
-def test_resolve_explicit_cmd_override_from_env(monkeypatch):
-    fake = _install_fake_pytesseract(monkeypatch)
-    monkeypatch.setenv("TESSERACT_CMD", "/custom/path/tesseract")
-    assert tesseract_client.resolve_tesseract() == "/custom/path/tesseract"
-    assert fake.pytesseract.tesseract_cmd == "/custom/path/tesseract"
+LEFT = """The county fair opened on
+Monday morning with a parade
+through the center of town.
+Nearly every farm had sent its
+best cattle, and the judges
+were busy until late in the
+evening. Prizes were given
+for corn, cotton and quilts.
+The weather stayed fine all
+week and the crowds were
+larger than in any other year
+since the war. Visitors came
+by train from as far away as
+Raleigh and Charleston.""".split("\n")
+RIGHT = """A meeting of the library
+board was held at the home of
+the president on Friday. The
+members voted to buy three
+hundred new books for the
+children of the mill villages.
+A wagon will carry them from
+door to door twice a month.
+Money for the horse is still
+wanted, and gifts may be left
+at the bank. The next meeting
+will be in the new building
+on Trade Street, which is to
+open before Christmas.""".split("\n")
 
 
-def test_resolve_explicit_cmd_override_from_setting(monkeypatch):
-    fake = _install_fake_pytesseract(monkeypatch)
-    monkeypatch.delenv("TESSERACT_CMD", raising=False)
-    resolved = tesseract_client.resolve_tesseract(
-        Settings(tesseract_cmd="/from/settings/tesseract")
-    )
-    assert resolved == "/from/settings/tesseract"
-    assert fake.pytesseract.tesseract_cmd == "/from/settings/tesseract"
+def _two_columns():
+    page = Image.new("RGB", (1500, 1000), "white")
+    _print(page, 60, 80, LEFT, size=32, step=58)
+    _print(page, 800, 80, RIGHT, size=32, step=58)
+    return page
 
 
-def test_candidate_binaries_cover_each_os():
-    win = tesseract_client._candidate_binaries("win32")
-    assert any(c.endswith(r"Tesseract-OCR\tesseract.exe") for c in win)
-    assert "/opt/homebrew/bin/tesseract" in tesseract_client._candidate_binaries("darwin")
-    assert "/usr/bin/tesseract" in tesseract_client._candidate_binaries("linux")
+def test_columns_are_read_one_after_the_other(engine):
+    lines = tesseract_client.transcribe_page(_two_columns())
+    assert [line.text for line in lines] == LEFT + RIGHT
+    # The second column is a block of its own, and it is where it was drawn.
+    assert [i for i, line in enumerate(lines) if line.new_block] == [len(LEFT)]
+    assert [i for i, line in enumerate(lines) if line.new_paragraph] == [len(LEFT)]
+    assert all(line.box.x1 < 760 for line in lines[:14])
+    assert all(line.box.x0 >= 795 for line in lines[14:])
 
 
-def test_candidate_binaries_prefer_noadmin_locations_first():
-    # The bundled engine and the user-managed (portable) folder must come before
-    # any install location -- they need no administrator rights.
-    cands = tesseract_client._candidate_binaries("linux")
-    managed = str(tesseract_client._managed_dir() / "tesseract")
-    assert cands[0].endswith("tesseract")  # app bundle
-    assert cands[1] == managed             # portable drop-in folder
-    assert cands.index(managed) < cands.index("/usr/bin/tesseract")
+def test_a_surprise_while_looking_for_columns_loses_no_text(engine, monkeypatch, caplog):
+    def surprise(image):
+        raise IndexError("oh")
+
+    monkeypatch.setattr(tesseract_client, "find_zones", surprise)
+    assert [line.text for line in tesseract_client.transcribe_page(_printed_page())] == list(LINES)
+    assert "columns" in caplog.text
 
 
-def test_candidate_binaries_include_per_user_windows_location(monkeypatch):
-    # A per-user (winget / non-admin) install lives under %LOCALAPPDATA% and
-    # must be probed before the machine-wide Program Files locations.
-    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\me\AppData\Local")
-    cands = tesseract_client._candidate_binaries("win32")
-    # Separator-insensitive: pathlib emits '\' on real Windows but '/' when this
-    # path is constructed on a POSIX test host, so normalize before comparing.
-    norm = [c.replace("\\", "/") for c in cands]
-    per_user = "C:/Users/me/AppData/Local/Programs/Tesseract-OCR/tesseract.exe"
-    machine = "C:/Program Files/Tesseract-OCR/tesseract.exe"
-    assert per_user in norm
-    assert norm.index(per_user) < norm.index(machine)
+def test_reading_in_several_threads(engine):
+    pages = [_printed_page(lines=(f"Page number {n}", *LINES), size=(800, 260)) for n in range(1, 9)]
+    alone = [tesseract_client.transcribe_page(page) for page in pages]
+    with ThreadPoolExecutor(8) as pool:
+        together = list(pool.map(tesseract_client.transcribe_page, pages))
+    assert together == alone
+    assert [lines[0].text for lines in alone] == [f"Page number {n}" for n in range(1, 9)]
 
 
-def test_resolve_prefers_managed_portable_build(monkeypatch):
-    # With no install present, a portable build in the managed folder wins and
-    # is reported with source="managed".
-    fake = _install_fake_pytesseract(monkeypatch)
-    monkeypatch.delenv("TESSERACT_CMD", raising=False)
-    managed_exe = str(tesseract_client._managed_dir() / "tesseract")
-    monkeypatch.setattr(tesseract_client, "_is_file", lambda p: p == managed_exe)
-    st = tesseract_client.status(Settings(), force=True)
-    assert st.cmd_path == managed_exe
-    assert st.source == "managed"
-    assert fake.pytesseract.tesseract_cmd == managed_exe
-
-
-def test_status_reports_source_and_managed_dir(monkeypatch):
-    # source classification + the drop-in folder are surfaced for the UI.
-    _install_fake_pytesseract(monkeypatch)
-    monkeypatch.delenv("TESSERACT_CMD", raising=False)
-    monkeypatch.setattr(tesseract_client, "_is_file", lambda p: False)
-    st = tesseract_client.status(Settings(), force=True)
-    assert st.source == "path"  # fell through to PATH ("tesseract")
-    assert st.managed_dir and st.managed_dir.endswith("tesseract")
-
-
-def test_binary_missing_error_mentions_noadmin_dropin(monkeypatch):
-    # The actionable error must tell a non-admin user where to drop a portable
-    # build, not only how to run an installer.
-    _install_fake_pytesseract(monkeypatch, version_error=RuntimeError("nope"))
-    st = tesseract_client.status(Settings(), force=True)
-    assert st.error
-    assert "admin" in st.error.lower()
-    assert st.managed_dir in st.error
-
-
-def test_resolve_uses_windows_well_known_path(monkeypatch):
-    # Prove the Windows branch is selected even though the test host is Linux.
-    fake = _install_fake_pytesseract(monkeypatch)
-    monkeypatch.delenv("TESSERACT_CMD", raising=False)
-    win_path = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-    monkeypatch.setattr(
-        tesseract_client,
-        "_candidate_binaries",
-        lambda platform=None: [r"X:\bundled\tesseract.exe", win_path],
-    )
-    monkeypatch.setattr(tesseract_client, "_is_file", lambda p: p == win_path)
-    assert tesseract_client.resolve_tesseract() == win_path
-    assert fake.pytesseract.tesseract_cmd == win_path
-
-
-def test_resolve_falls_back_to_path_when_nothing_found(monkeypatch):
-    # The universal fallback: pytesseract's own PATH lookup ("tesseract").
-    fake = _install_fake_pytesseract(monkeypatch)
-    monkeypatch.delenv("TESSERACT_CMD", raising=False)
-    monkeypatch.setattr(tesseract_client, "_is_file", lambda p: False)
-    assert tesseract_client.resolve_tesseract(Settings()) == "tesseract"
-    assert fake.pytesseract.tesseract_cmd == "tesseract"
-
-
-def test_status_caches_probe_until_forced(monkeypatch):
-    fake = _install_fake_pytesseract(monkeypatch)
-    monkeypatch.setattr(tesseract_client, "_is_file", lambda p: False)
-    calls = {"n": 0}
-    base = fake.get_tesseract_version
-
-    def counting():
-        calls["n"] += 1
-        return base()
-
-    fake.get_tesseract_version = counting
-    tesseract_client._PROBE_CACHE.clear()
-    tesseract_client.status(Settings())
-    tesseract_client.status(Settings())
-    assert calls["n"] == 1  # second read served from the cache
-    tesseract_client.status(Settings(), force=True)
-    assert calls["n"] == 2
-
-
-def test_require_available_message_for_missing_wrapper(monkeypatch):
-    monkeypatch.setattr(
-        tesseract_client,
-        "status",
-        lambda settings=None: tesseract_client.TesseractStatus(
-            wrapper_present=False,
-            error="The 'pytesseract' Python package is not installed.",
-        ),
-    )
-    with pytest.raises(RuntimeError) as e:
-        tesseract_client.require_available()
-    assert "pytesseract" in str(e.value)
-
-
-def test_require_available_message_for_missing_binary(monkeypatch):
-    monkeypatch.setattr(
-        tesseract_client,
-        "status",
-        lambda settings=None: tesseract_client.TesseractStatus(
-            wrapper_present=True,
-            binary_found=False,
-            cmd_path="/x/tesseract",
-            error="Tesseract OCR engine not found (looked for '/x/tesseract').",
-        ),
-    )
-    with pytest.raises(RuntimeError) as e:
-        tesseract_client.require_available()
-    assert "/x/tesseract" in str(e.value)
+def test_words_keep_the_order_tesseract_gives_them():
+    """In Hebrew the first word of a line is the one furthest to the right."""
+    row = "5\t1\t1\t1\t1\t{}\t{}\t10\t80\t30\t{}\t{}"
+    table = "\n".join([
+        "1\t1\t0\t0\t0\t0\t0\t0\t500\t50\t-1\t",
+        "4\t1\t1\t1\t1\t0\t20\t10\t400\t30\t-1\t",
+        row.format(1, 320, "91.7", "שלום"), row.format(2, 200, "88", "עולם"), row.format(3, 20, "95", " "),
+        "5\t1\t1\t1\t2\t1\t5\t60\t40\t30\t30.2\tnext", "",
+    ])
+    lines = tesseract_client._lines(table, (1000, 100))
+    assert [line.text for line in lines] == ["שלום עולם", "next"]
+    assert lines[0].box == PixelBox(x0=1200, y0=110, x1=1400, y1=140)
+    assert [w.confidence for w in lines[0].words] == [91, 88] and lines[0].confidence == 90
 
 
 def test_transcribed_line_words_field_is_optional():
     # Existing call sites that don't pass `words` must keep working.
     line = TranscribedLine(text="hi", box=PixelBox(x0=0, y0=0, x1=10, y1=10))
     assert line.words is None
-
-
-def test_spec_bundles_engine_under_cursbreaker_app_root():
-    """The PyInstaller spec must copy the Tesseract engine + tessdata UNDER
-    ``cursbreaker/`` so the frozen resolver (``_app_root()`` ==
-    ``sys._MEIPASS/cursbreaker``) can find them. Guards against regressing to a
-    top-level ``tesseract``/``tessdata`` dest, which ships the engine but leaves
-    it undetectable (a real bug caught in review)."""
-    from pathlib import Path
-
-    spec = (Path(__file__).resolve().parents[1] / "packaging" / "cursbreaker.spec").read_text()
-    assert '"cursbreaker/tesseract"' in spec          # binary + DLLs
-    assert '"cursbreaker/tesseract/tessdata"' in spec  # language data beside it
-    # The top-level destinations the resolver can't see must NOT appear.
-    assert ', "tesseract")' not in spec
-    assert ', "tessdata")' not in spec
-
-
-import os as _os  # noqa: E402  (loader-path tests below)
-
-
-def test_point_loader_at_bundle_sets_ld_library_path(monkeypatch, tmp_path):
-    # Simulate a frozen Linux bundle: _MEIPASS set + the bundled engine path.
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    bundled = str(tmp_path / "cursbreaker" / "tesseract" / "tesseract")
-    tesseract_client._point_loader_at_bundle(bundled)
-    # The bundle root (where PyInstaller drops the engine's libs) is on the path.
-    assert _os.environ.get("LD_LIBRARY_PATH") == str(tmp_path)
-
-
-def test_point_loader_at_bundle_uses_dyld_on_macos(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    monkeypatch.delenv("DYLD_LIBRARY_PATH", raising=False)
-    monkeypatch.delenv("DYLD_FALLBACK_LIBRARY_PATH", raising=False)
-    bundled = str(tmp_path / "cursbreaker" / "tesseract" / "tesseract")
-    tesseract_client._point_loader_at_bundle(bundled)
-    assert _os.environ.get("DYLD_LIBRARY_PATH") == str(tmp_path)
-    assert _os.environ.get("DYLD_FALLBACK_LIBRARY_PATH") == str(tmp_path)
-
-
-def test_point_loader_at_bundle_ignores_system_binary(monkeypatch, tmp_path):
-    # A non-bundled (system/PATH) binary must not touch the loader path.
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    tesseract_client._point_loader_at_bundle("/usr/bin/tesseract")
-    assert "LD_LIBRARY_PATH" not in _os.environ
-
-
-def test_point_loader_at_bundle_noop_when_not_frozen(monkeypatch):
-    # No _MEIPASS (regular install) -> never touches the environment.
-    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
-    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    tesseract_client._point_loader_at_bundle("/anything/cursbreaker/tesseract/tesseract")
-    assert "LD_LIBRARY_PATH" not in _os.environ

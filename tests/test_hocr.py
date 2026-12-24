@@ -1,9 +1,11 @@
+import pytest
 from lxml import etree
 
 from cursbreaker.hocr import (
     XHTML_NS,
     build_hocr,
     normalized_to_pixel,
+    read_hocr,
     sanitize_word_boxes,
     split_line_into_words,
     word_boxes_for_line,
@@ -259,3 +261,136 @@ def test_build_hocr_falls_back_when_word_boxes_are_garbage():
     root = etree.fromstring(build_hocr([_page([line])]))
     titles = [w.get("title") for w in root.xpath("//x:span[@class='ocrx_word']", namespaces=NS)]
     assert len(titles) == 2 and "bbox 1 0 2 20" not in titles[1]  # the 1px box was not emitted
+
+
+# --- paragraphs, and what a person has checked --------------------------- #
+def _line(number, text="two words", **extra):
+    return TranscribedLine(
+        text=text, box=PixelBox(x0=10, y0=100 * number, x1=300, y1=100 * number + 40), **extra
+    )
+
+
+def test_build_hocr_keeps_the_paragraphs():
+    lines = [_line(1), _line(2), _line(3, new_paragraph=True), _line(4)]
+    root = etree.fromstring(build_hocr([_page(lines)]))
+    paragraphs = root.xpath("//x:p[@class='ocr_par']", namespaces=NS)
+    assert [len(p) for p in paragraphs] == [2, 2]
+    assert paragraphs[0].get("title").startswith("bbox 10 100 300 240")
+    assert paragraphs[1].get("title").startswith("bbox 10 300 300 440")
+
+
+def test_build_hocr_has_a_block_for_every_column():
+    lines = [_line(1), _line(2, new_paragraph=True), _line(3), _line(4, new_block=True, new_paragraph=True)]
+    root = etree.fromstring(build_hocr([_page(lines), _page(lines[:1])]))
+    blocks = root.xpath("//x:div[@class='ocr_carea']", namespaces=NS)
+    assert [b.get("id") for b in blocks] == ["block_1_1", "block_1_2", "block_2_1"]
+    assert [b.get("title") for b in blocks[:2]] == ["bbox 10 100 300 340", "bbox 10 400 300 440"]
+    assert [[len(p) for p in b] for b in blocks] == [[1, 2], [1], [1]]
+    # Lines are numbered through the page, whatever block they are in.
+    ids = root.xpath("//x:span[@class='ocr_line']/@id", namespaces=NS)
+    assert ids == ["line_1_1", "line_1_2", "line_1_3", "line_1_4", "line_2_1"]
+
+
+def test_only_checked_lines_are_certain():
+    sure = [OcrWord(text="sure", box=PixelBox(x0=10, y0=200, x1=90, y1=240), confidence=100)]
+    lines = [_line(1, checked=True, confidence=60), _line(2, "sure", words=sure)]
+    assert [c for _, _, c in word_boxes_for_line(lines[0])] == [100, 100]
+    assert [c for _, _, c in word_boxes_for_line(lines[1])] == [99]
+
+
+# --- reading hOCR back --------------------------------------------------- #
+def test_hocr_can_be_read_back():
+    lines = [
+        _line(1, "Tom & Co. <Ltd.>", checked=True),
+        _line(2, "its place is a guess", confidence=60, position_estimated=True),
+        _line(3, "a new paragraph", new_paragraph=True),
+        _line(4, "page 7", is_extra=True),
+        _line(5, "page 8", is_extra=True, checked=True),
+        _line(1, "another column", new_block=True, new_paragraph=True),
+    ]
+    pages = [_page(lines), _page([]), _page(lines[:1])]
+    system = "CursBreaker (handwriting/two_pass)"
+    back = read_hocr(build_hocr(pages, ocr_system=system))
+    assert back.ocr_system == system
+    assert [(p.width, p.height, len(p.lines)) for p in back.pages] == [(800, 600, 6), (800, 600, 0), (800, 600, 1)]
+    for old, new in zip(lines, back.pages[0].lines):
+        for field in ("text", "box", "checked", "position_estimated", "new_paragraph", "new_block"):
+            assert getattr(new, field) == getattr(old, field), field
+        assert word_boxes_for_line(new) == word_boxes_for_line(old)
+    # Lines the text file leaves out are still left out; a checked one is in.
+    assert back.pages[0].plain_text == (
+        "Tom & Co. <Ltd.>\nits place is a guess\n\na new paragraph\npage 8\n\nanother column"
+    )
+
+
+TESSERACT = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"
+    "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+ <head><title></title><meta name='ocr-system' content='tesseract 5.3.0' /></head>
+ <body>
+  <div class='ocr_page' id='page_1' title='image "a b.png"; bbox 0 0 600 800; ppageno 0; scan_res 300 300'>
+   <div class='ocr_carea' id='block_1_1' title="bbox 10 10 500 60">
+    <p class='ocr_par' id='par_1_1' lang='eng' title="bbox 10 10 500 60">
+     <span class='ocr_header' title="bbox 10 10 500 60; baseline 0.004 -12; x_size 40">
+      <span class='ocrx_word' title='bbox 10 10 200 60; x_wconf 96'>O&#39;Neill&nbsp;&amp;</span>
+      <span class='ocrx_word' title='bbox 220 10 300 60; x_wconf 41'><strong>Co.</strong></span>
+     </span>
+    </p>
+    <p class='ocr_par' id='par_1_2' lang='eng' title="bbox 10 90 200 120">
+     <span class='ocr_line' title="bbox 10 90 200 120"><span class='ocrx_word' title='bbox 10 90 200 120; x_wconf 100'>Caf\u00e9</span></span>
+    </p>
+   </div>
+  </div>
+ </body>
+</html>"""
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "iso-8859-1"])
+def test_read_hocr_from_another_program(encoding):
+    declared = "utf-8" if encoding == "utf-8-sig" else encoding
+    data = TESSERACT.replace("UTF-8", declared).encode(encoding)
+    text = read_hocr(data)
+    assert text.ocr_system == "tesseract 5.3.0; corrected in CursBreaker"
+    header, line = text.pages[0].lines
+    assert (header.text, line.text) == ("O'Neill & Co.", "Caf\u00e9")
+    assert (header.box.y0, header.box.y1) == (10, 60)
+    # A "word" holding two is divided, so that words and boxes stay in step.
+    assert [w.text for w in header.words] == ["O'Neill", "&", "Co."]
+    assert header.doubt == "unsure"
+    assert line.new_paragraph
+    # Its confidence of 100 is the program's, not a person's.
+    assert not line.checked
+
+
+def test_read_hocr_written_as_plain_html():
+    text = read_hocr(
+        b"<html><meta name=ocr-system content=ocropy><body><div class=ocr_page title='bbox 0 0 100 200'>"
+        b"<span class=ocr_line title='bbox 1 2 50 20'>Just a line<br></span>"
+        b"<span class=ocr_line>And one without a place</div>"
+    )
+    first, second = text.pages[0].lines
+    assert (first.text, first.words, first.doubt) == ("Just a line", None, "")
+    assert (second.text, second.doubt) == ("And one without a place", "position")
+
+
+@pytest.mark.parametrize("data, reason", [
+    (b"", "isn't an hOCR file"),
+    (b"%PDF-1.7 something else", "no pages"),
+    (b"<html><body><p>A web page</p></body></html>", "no pages"),
+    (b"<html><body><div class='ocr_page'>A page</div></body></html>", "how large"),
+])
+def test_read_hocr_says_what_is_wrong(data, reason):
+    with pytest.raises(ValueError, match=reason):
+        read_hocr(data)
+
+
+def test_read_hocr_never_opens_other_files(tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("SECRET")
+    text = read_hocr(
+        f'<!DOCTYPE x [<!ENTITY e SYSTEM "{secret.as_uri()}">]><html><body>'
+        '<div class="ocr_page" title="bbox 0 0 99 99">'
+        '<span class="ocr_line" title="bbox 0 0 50 50">a &e; b</span></div></body></html>'.encode()
+    )
+    assert "SECRET" not in text.model_dump_json()
