@@ -31,7 +31,7 @@ from PIL import Image
 from platformdirs import user_data_dir
 from pydantic import BaseModel, PrivateAttr
 
-from . import results
+from . import accuracy, results
 from .config import APP_NAME, Settings, load_settings, write_whole
 from .hocr import read_hocr
 from .images import count_content_pages, page_stems
@@ -440,6 +440,10 @@ class Job(BaseModel):
             file.stale = set(file.names) - ({"pdf"} if file.keeps_own_text else set())
             file.unsaved = True
             self.save()
+        try:
+            accuracy.note(workspace(), self.id, page)
+        except OSError:  # the correction itself is safe
+            log.warning("Could not note how well a page was read", exc_info=True)
         return page
 
     def _file_to_change(self, page: str) -> JobFile:

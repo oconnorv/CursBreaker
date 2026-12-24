@@ -183,3 +183,11 @@ def test_a_scheduled_change_is_complete():
         # scheduled change would keep quoting its stale *_high rates after the
         # change, so the combination is disallowed rather than half-supported.
         assert not m.tier_threshold, m.model
+
+
+def test_published_figures_are_of_models_that_are_offered():
+    from cursbreaker.pricing import PUBLISHED_ACCURACY
+
+    for model, (words_right, letters_wrong, cost) in PUBLISHED_ACCURACY.items():
+        assert pricing_for(model), model
+        assert 90 < words_right <= 100 and 0 <= letters_wrong < 5 and cost > 0

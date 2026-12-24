@@ -30,13 +30,15 @@ from PIL import Image
 from pydantic import BaseModel, ValidationError
 from starlette.background import BackgroundTask
 
-from . import __version__, chatgpt_plan, jobs, results
+from . import __version__, accuracy, chatgpt_plan, jobs, results
 from .config import Settings, load_settings, save_settings
 from .hocr import read_hocr
 from .images import SUPPORTED_EXT, count_content_pages, is_supported, pdf_has_text_layer
 from .pipeline import estimate_usage
 from .pricing import (
     PRICES_AS_OF,
+    PUBLISHED_ACCURACY,
+    PUBLISHED_TEST,
     catalog_for,
     cost_per_hundred_letters,
     current_rates,
@@ -281,50 +283,67 @@ def list_providers():
 
 
 @app.get("/api/models")
-def list_models(provider: str | None = None):
-    """The models of one service (default: the active one) for Advanced settings, the
-    best value first, with what each is good for and what it costs today."""
+def list_models():
+    """Every model of every service, for a person to compare in Advanced settings: what
+    it costs today, how well it did in a published test, and how well on their own pages.
+    Each service's best-value model comes first."""
     settings = load_settings()
-    info = provider_info(provider or settings.provider)
+    own = accuracy.by_model(jobs.workspace())
+    on_plan = settings.chatgpt_plan and chatgpt_plan.signed_in()
 
-    def entry(m) -> dict:
+    def entry(info, model: str, best: bool = False) -> dict:
+        m = pricing_for(model)
         # Rates resolved for today: an entry may carry an announced future
         # price, and the UI must quote the one actually in force.
-        in_rate, out_rate = current_rates(m)
+        in_rate, out_rate = current_rates(m) if m else (None, None)
+        words_right, letters_wrong, cost_in_test = PUBLISHED_ACCURACY.get(model, (None,) * 3)
         return {
-            "id": m.model,
-            "label": m.label,
-            "purpose": m.purpose,
-            "free_possible": m.free,
-            "per_hundred_letters": round(cost_per_hundred_letters(m), 2),
+            "id": model,
+            "label": m.label if m else model,
+            "provider": info.id,
+            "provider_label": info.label,
+            "best_value": best,
+            "purpose": m.purpose if m else "",
+            "free_possible": bool(m and m.free),
+            "on_plan": on_plan and info.id == "openai",
+            "per_hundred_letters": round(cost_per_hundred_letters(m), 2) if m else None,
             "input_per_mtok": in_rate,
             "output_per_mtok": out_rate,
+            "words_right": words_right,
+            "letters_wrong": letters_wrong,
+            "cost_in_test": cost_in_test,
+            "own": own.get(model),
         }
 
-    listed = [entry(m) for m in catalog_for(info.id)]
-    plan = info.id == "openai" and settings.chatgpt_plan
-    if plan:
-        listed = _models_of_plan(listed)
+    models = []
+    for info in PROVIDERS.values():
+        names = [m.model for m in catalog_for(info.id)]
+        best = names[0]
+        if on_plan and info.id == "openai":
+            names = _models_of_plan(names)
+        models += [entry(info, name, name == best) for name in names]
     return {
-        "provider": info.id,
-        "models": listed,
-        "on_plan": plan,
-        "chosen": settings.chosen_models.get(info.id, ""),
+        "models": models,
+        # Models that aren't in the list, but have read pages that were checked.
+        "own_others": {
+            name: found for name, found in own.items() if name not in {m["id"] for m in models}
+        },
+        "published_test": PUBLISHED_TEST,
         "prices_as_of": PRICES_AS_OF,
-        "pricing_url": info.pricing_url,
+        "price_lists": [
+            {"company": info.company, "url": info.pricing_url} for info in PROVIDERS.values()
+        ],
     }
 
 
-def _models_of_plan(listed: list[dict]) -> list[dict]:
+def _models_of_plan(listed: list[str]) -> list[str]:
     """The models that the person's ChatGPT plan has: those we know, and the others."""
     try:
         offered = chatgpt_plan.offered_models()
     except Trouble:
         return listed  # as good as we know
-    known = [m for m in listed if m["id"] in offered]
-    names = {m["id"] for m in known}
-    empty = dict.fromkeys(listed[0]) | {"purpose": ""}
-    return known + [{**empty, "id": m, "label": m} for m in offered if m not in names] or listed
+    known = [m for m in listed if m in offered]
+    return known + [m for m in offered if m not in listed] or listed
 
 
 # --------------------------------------------------------------------------- #

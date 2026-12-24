@@ -16,7 +16,9 @@ const usesService = () => settings.content_type === "handwriting";
 const hasKey = () => Boolean(settings.keys && settings.keys[settings.provider].set);
 // ChatGPT, on the plan the person has signed in with, not with a key.
 const onPlan = () => settings.provider === "openai" && settings.chatgpt_plan;
-const isSetUp = () => (onPlan() ? settings.chatgpt.signed_in : hasKey());
+const isSetUpFor = (id) => (id === "openai" && settings.chatgpt_plan ? settings.chatgpt.signed_in
+  : Boolean(settings.keys && settings.keys[id].set));
+const isSetUp = () => isSetUpFor(settings.provider);
 const readyToRead = () => !usesService() || (isSetUp() && keyState !== "rejected");
 const whatIsMissing = () => (settings.provider === "openai" ? "Sign in to ChatGPT first, or paste a key."
   : `${service().label} needs a key first.`);
@@ -320,42 +322,79 @@ function saveTicked(group, name, changed, asSetting) {
   tellAdvanced("At least one has to stay ticked.");
 }
 
+// Every model of every service, side by side. Choosing one also chooses its service.
 async function loadModels() {
-  const s = service();
-  $("model-intro").textContent = usesService()
-    ? `These are the models of ${s.label}. To use another service, go to step 1 on the start page.`
-    : `Step 1 is set to read without an AI service. If you go back to ${s.label}, it uses this model.`;
-  const { models, prices_as_of, pricing_url, on_plan } = await api("GET", `/api/models?provider=${s.id}`);
-  const price = (m) => (on_plan || m.input_per_mtok === null ? "" : `: 100 pages of old letters cost about ${money(m.per_hundred_letters)}`);
-  const rates = (m) => (on_plan || m.input_per_mtok === null ? "" : ` $${m.input_per_mtok.toFixed(2)} for a million tokens read, $${m.output_per_mtok.toFixed(2)} for a million written.`);
-  const chosen = settings.chosen_models[s.id] || models[0].id;
-  const other = models.every((m) => m.id !== chosen);
-  $("models").innerHTML = `<legend class="sr-only">Model of ${escapeHtml(s.label)}</legend>`
-    + models.map((m, i) => `
-      <label class="choice"><input type="radio" name="model" value="${i ? escapeHtml(m.id) : ""}" ${m.id === chosen ? "checked" : ""} />
-        <span><b>${escapeHtml(m.label)}</b>${i ? "" : " (recommended)"}${price(m)}
-        <span class="hint">${escapeHtml(m.purpose)}${rates(m)}</span></span></label>`).join("")
-    + `<div class="choice"><input type="radio" name="model" id="model-other" value="other" ${other ? "checked" : ""} />
+  const { models, own_others, published_test, prices_as_of, price_lists } = await api("GET", "/api/models");
+  const own = models.some((m) => m.own);
+  const chosen = settings.chosen_models[settings.provider];
+  const isChosen = (m) => m.provider === settings.provider && (chosen ? m.id === chosen : m.best_value);
+  const other = usesService() && !models.some(isChosen);
+  $("model-intro").textContent = (usesService() ? "" : "At the moment no AI service reads: that is how step 1 is set. Choosing a model here changes that. ")
+    + "Choosing a model also chooses its service. Each service needs a key of its own, or for ChatGPT, signing in.";
+  // Roles, because a table that is laid out as blocks is no table to a screen reader.
+  const heads = { price: "Price of 100 pages", test: "Accuracy in a published test", own: "Accuracy on your own pages" };
+  const cell = (id, main, hint) => `<td role="cell" id="${id}" data-head="${heads[id.split("-")[2]]}">${main}${hint ? ` <span class="hint">${hint}</span>` : ""}</td>`;
+  const row = (m, n) => `
+    <tr role="row"><th scope="row" role="rowheader"><label class="choice"><input type="radio" name="model" value="${m.best_value ? "" : escapeHtml(m.id)}" data-provider="${escapeHtml(m.provider)}"
+        aria-describedby="model-${n}-price model-${n}-test${own ? ` model-${n}-own` : ""}" ${usesService() && isChosen(m) ? "checked" : ""} />
+        <span><b>${escapeHtml(m.label)}</b>${m.best_value ? " (recommended)" : ""}
+        <span class="hint">${escapeHtml(m.purpose)}</span></span></label></th>`
+    + (m.on_plan ? cell(`model-${n}-price`, "Part of your plan", "A stronger model uses up more of its limits.")
+      : m.per_hundred_letters === null ? cell(`model-${n}-price`, "Not known")
+        : cell(`model-${n}-price`, `about ${money(m.per_hundred_letters)}`, m.cost_in_test === null ? "" : `${money(m.cost_in_test)} in the test`))
+    + (m.words_right === null ? cell(`model-${n}-test`, "Not tested")
+      : cell(`model-${n}-test`, `${m.words_right.toFixed(1)}% of words right`, `${m.letters_wrong.toFixed(1)}% of letters wrong`))
+    + (!own ? "" : m.own ? cell(`model-${n}-own`, `${m.own.words_right.toFixed(1)}% of words right`, `on ${count(m.own.pages, "page")}`)
+      : cell(`model-${n}-own`, "No pages yet")) + "</tr>";
+  $("models").innerHTML = `<legend class="sr-only">Model</legend>
+    <div class="models-box"><table class="models" role="table"><thead role="rowgroup"><tr role="row">${["Model", heads.price, heads.test, ...(own ? [heads.own] : [])]
+      .map((head) => `<th scope="col" role="columnheader">${head}</th>`).join("")}</tr></thead>`
+    + services.map((s) => `<tbody role="rowgroup"><tr role="row"><th scope="rowgroup" role="rowheader" colspan="${own ? 4 : 3}">${escapeHtml(s.label)}${isSetUpFor(s.id) ? "" : " (not set up yet)"}</th></tr>`
+      + models.map((m, n) => (m.provider === s.id ? row(m, n) : "")).join("") + "</tbody>").join("")
+    + `</table></div>
+      <div class="choice"><input type="radio" name="model" id="model-other" value="other" ${other ? "checked" : ""} />
         <span><label for="model-other"><b>Another model</b></label>
-        <span class="field-row"><input type="text" id="model-name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Name of the other model" aria-describedby="model-name-hint" value="${other ? escapeHtml(chosen) : ""}" />
+        <span class="field-row"><select id="model-service" aria-label="Service of the other model">${services.map((s) =>
+          `<option value="${escapeHtml(s.id)}" ${s.id === settings.provider ? "selected" : ""}>${escapeHtml(s.label)}</option>`).join("")}</select>
+        <input type="text" id="model-name" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Name of the other model" aria-describedby="model-name-hint" value="${other ? escapeHtml(chosen) : ""}" />
         <button id="model-use" class="btn" type="button">Use it</button></span>
-        <span id="model-name-hint" class="hint">Type its name the way ${escapeHtml(s.company)} writes it for developers. It has to be able to look at pictures. CursBreaker can't say beforehand what it will cost.</span></span></div>`;
-  $("model-prices").innerHTML = on_plan ? "On your ChatGPT plan, a stronger model uses up more of your limits." : `Prices as of ${escapeHtml(prices_as_of)}. They can change: see
-    <a href="${escapeHtml(pricing_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.company)}'s own price list (in a new tab)</a>.`;
+        <span id="model-name-hint" class="hint">Type its name the way the service writes it for developers. It has to be able to look at pictures. CursBreaker can't say beforehand what it will cost.</span></span></div>`;
+  const others = Object.entries(own_others).map(([name, o]) => `${escapeHtml(name)}: ${o.words_right.toFixed(1)}% of words right, on ${count(o.pages, "page")}.`).join(" ");
+  const link = (url, text) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(text)} (in a new tab)</a>`;
+  $("model-prices").innerHTML = `<p><b>Prices</b> are our estimate for old letters, as of ${escapeHtml(prices_as_of)}. They leave out the thinking that some models do first, which is charged for too. So the table also says what 100 pages cost in the published test: where that is much more, expect to pay more than our estimate. The services' own price lists: ${price_lists.map((p) => link(p.url, p.company)).join(", ")}.</p>
+    <p><b>The published test</b> is by ${link(published_test.url, published_test.by)}, as of ${escapeHtml(published_test.date)}, with English and German handwriting of the 17th to 19th centuries. CursBreaker didn't run it, and your pages may be easier or harder. Differences of less than one in a hundred say little.</p>
+    <p><b>Your own pages</b> count once every line of a page is marked as checked. ${own ? "The models have read different pages, so compare them with care." : "A column for them appears here then."} ${others} This is worked out on this computer, and isn't sent anywhere.</p>`;
 }
 
 function chooseModel(event) {
   if (event.target.name !== "model") return;
   if (event.target.value === "other") $("model-name").focus();
-  else saveAdvanced({ chosen_models: { [settings.provider]: event.target.value } });
+  else useModel(event.target.dataset.provider, event.target.value);
+}
+
+async function useModel(provider, model) {
+  const another = provider !== settings.provider || !usesService();
+  await saveAdvanced({ provider, content_type: "handwriting", chosen_models: { [provider]: model } });
+  // Not saved, or something else has been chosen meanwhile.
+  if (settings.provider !== provider || (settings.chosen_models[provider] || "") !== model) return false;
+  if (another) {
+    keyState = "";
+    $("key-help").open = needsKeyHelp();
+    showKeyProblem("");
+    $("plan-problem").textContent = "";
+    showWho();
+    checkKey();
+  }
+  if (isSetUp()) tellAdvanced(`${service().label} reads from now on, with ${settings.model_label}.`, false);
+  else tellAdvanced(`${whatIsMissing()} You can do that in step 1 on the start page.`);
+  return true;
 }
 
 async function useOtherModel() {
   const name = $("model-name").value.trim();
   if (!name) { tellAdvanced("Type the name of the model first."); return; }
   $("model-other").checked = true;
-  await saveAdvanced({ chosen_models: { [settings.provider]: name } });
-  if (settings.chosen_models[settings.provider] === name) tellAdvanced(`${name} is used from now on.`, false);
+  await useModel($("model-service").value, name);
 }
 
 async function loadPrintLanguages() {

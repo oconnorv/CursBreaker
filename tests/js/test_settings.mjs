@@ -109,37 +109,55 @@ equal("why it didn't work", $("plan-problem").textContent, "Your organization do
 // --- Advanced settings ------------------------------------------------------------------------------- //
 page = await open(sample("settings"));
 ({ $, run } = page);
-const MODEL = (id, label, per_hundred_letters) => ({ id, label, purpose: "Good.", free_possible: false, per_hundred_letters, input_per_mtok: 1, output_per_mtok: 2 });
-let models = { provider: "gemini", models: [MODEL("small", "Small", 0.23), MODEL("large", "Large", 1.79)], on_plan: false, chosen: "",
-  prices_as_of: "2026-12-23", pricing_url: "https://gemini/prices" };
+const MODEL = (provider, id, label, per_hundred_letters, more = {}) => ({ id, label, provider, provider_label: provider, best_value: false, purpose: "Good.",
+  free_possible: false, on_plan: false, per_hundred_letters, input_per_mtok: 1, output_per_mtok: 2, words_right: 96.55, letters_wrong: 0.86, cost_in_test: 2.32, own: null, ...more });
+let models = { models: [MODEL("gemini", "small", "Small", 0.23, { best_value: true }), MODEL("gemini", "large", "Large", 1.79),
+  MODEL("anthropic", "claude", "Clever", 3.57, { best_value: true }), MODEL("openai", "gpt", "Chatty", 0.07, { best_value: true, words_right: null, letters_wrong: null, cost_in_test: null })],
+  own_others: { retired: { pages: 1, words: 90, words_right: 88 } }, published_test: { by: "A Tester", url: "https://tester/", date: "2026-12-21" }, prices_as_of: "2026-12-23", price_lists: [{ company: "Google", url: "https://gemini/prices" }] };
 const base = page.answer;
 page.answer = (method, url, body) => (url.startsWith("/api/models") ? models
   : url === "/api/tesseract" ? { available: true, version: "5", languages: ["eng", "fra", "chi_sim"], languages_dir: "/x", error: "" } : base(method, url, body));
 await run("openAdvanced")();
 const listed = () => $("models").innerHTML;
 check("the best value comes first, and is what is recommended", /Small<\/b> \(recommended\)/.test(listed()) && !/Large<\/b> \(recommended\)/.test(listed()));
-check("each says what a hundred letters cost", /Small.*100 pages of old letters cost about 23 cents/.test(listed()) && /Large.*about \$1\.79/.test(listed()), listed());
-check("until someone chooses one, the recommended one is ticked", /value="" checked/.test(listed()) && !/value="large" checked/.test(listed()));
-run("chooseModel")({ target: { name: "model", value: "large" } });
+const rowOf = (label) => listed().split("<tr ").find((row) => row.includes(`<b>${label}</b>`));
+const ticked = () => [...listed().matchAll(/<input type="radio"[^>]*>/g)].filter(([tag]) => / checked /.test(tag)).map(([tag]) => /value="([^"]*)"/.exec(tag)[1]);
+check("the models of every service are there", ["Small", "Large", "Clever", "Chatty"].every(rowOf) && listed().split('scope="rowgroup"').length === 4);
+check("each says what a hundred letters cost, by our estimate and in the test", /about 23 cents.*\$2\.32 in the test/.test(rowOf("Small")) && /about \$1\.79/.test(rowOf("Large")), listed());
+check("and how accurate it is, or that nobody has tested it", /96\.[56]% of words right.*0\.9% of letters wrong/.test(rowOf("Small")) && /Not tested/.test(rowOf("Chatty")));
+check("with where the figures are from", /https:\/\/tester\/.*2026-12-21/.test($("model-prices").innerHTML));
+check("models that aren't listed any more keep their figures", /retired: 88\.0% of words right, on 1 page\./.test($("model-prices").innerHTML));
+check("a service without a key says so", /not set up yet/.test(listed()));
+check("own pages have a column only once there are some", !/your own pages/.test(listed()));
+equal("until someone chooses one, the recommended one is ticked", ticked(), [""]);
+run("chooseModel")({ target: { name: "model", value: "large", dataset: { provider: "gemini" } } });
 await page.settle();
-equal("a choice is saved for this service only", saved, [{ chosen_models: { gemini: "large" } }]);
+equal("a choice is saved for this service only", saved, [{ provider: "gemini", content_type: "handwriting", chosen_models: { gemini: "large" } }]);
 await run("loadModels")();
-check("and stays ticked", /value="large" checked/.test(listed()));
+equal("and stays ticked", ticked(), ["large"]);
+$("model-service").value = "gemini";
 $("model-name").value = " their-newest ";
 await run("useOtherModel")();
-equal("any other model can be used by its name", saved[1], { chosen_models: { gemini: "their-newest" } });
+equal("any other model can be used by its name", saved[1], { provider: "gemini", content_type: "handwriting", chosen_models: { gemini: "their-newest" } });
 await run("loadModels")();
 check("and is shown", /id="model-other" value="other" checked/.test(listed()) && /value="their-newest"/.test(listed()));
-models = { ...models, on_plan: true };
+run("chooseModel")({ target: { name: "model", value: "", dataset: { provider: "anthropic" } } });
+await page.settle();
+equal("a model of another service brings its service along", saved[2], { provider: "anthropic", content_type: "handwriting", chosen_models: { anthropic: "" } });
+check("and what that still needs is said", /Anthropic Claude needs a key first.*step 1/.test($("advanced-status").textContent), $("advanced-status").textContent);
+models.models[1].own = { pages: 3, words: 700, words_right: 94.2 };
+models.models[3].on_plan = true;
 await run("loadModels")();
-check("on a plan no prices are shown", !/cents|\$/.test(listed()) && /uses up more of your limits/.test($("model-prices").innerHTML));
+equal("the service's recommended model is ticked", ticked(), [""]);
+check("how well one read a person's own pages", /94\.2% of words right.*on 3 pages/.test(rowOf("Large")) && /No pages yet/.test(rowOf("Small")));
+check("on a plan no price is shown", /Part of your plan/.test(rowOf("Chatty")) && !/cents|\$/.test(rowOf("Chatty")));
 check("languages have names, also Tesseract's own", /> English</.test($("print-languages").innerHTML) && /> French</.test($("print-languages").innerHTML)
   && /> chi_sim</.test($("print-languages").innerHTML), $("print-languages").innerHTML);
 
 const boxes = [{ value: "txt", checked: false }, { value: "pdf", checked: false }];
 const group = { querySelectorAll: () => boxes };
 run("saveTicked")(group, "outputs", boxes[0], (kinds) => kinds);
-check("the last box can't be unticked", boxes[0].checked && saved.length === 2 && /At least one/.test($("advanced-status").textContent));
+check("the last box can't be unticked", boxes[0].checked && saved.length === 3 && /At least one/.test($("advanced-status").textContent));
 page.answer = (method, url, body) => (url === "/api/settings" ? page.refuse(400, "This can't be saved: pdf_dpi") : base(method, url, body));
 await run("saveAdvanced")({ pdf_dpi: 1 });
 equal("what can't be saved isn't passed over", $("advanced-status").textContent, "Not saved: This can't be saved: pdf_dpi");

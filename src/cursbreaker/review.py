@@ -111,6 +111,9 @@ def apply_edits(page: PageResult, image: Image.Image, edits: list[LineEdit]) -> 
             turned_image, alike, [i for i, line in enumerate(alike) if line.id in changed]
         )
     edited = page.model_copy(update={"lines": lines})
+    # Pages that were corrected before this was kept have lost what the model read.
+    if page.read_by and page.read_text is None and not any(line.checked for line in page.lines):
+        edited.read_text = page.plain_text
     if lines:
         edited.problem = ""  # whatever kept it from being read, it has text now
     edited.plain_text = edited.text_from_lines()

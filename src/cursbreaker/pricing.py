@@ -86,7 +86,7 @@ CATALOG: list[ModelPricing] = [
     ),
     ModelPricing(
         "gemini-3.1-pro-preview", "Gemini 3.1 Pro (preview)", 2.00, 12.00, "gemini",
-        "Among the best in published tests with old handwriting. Never free.",
+        "An older one. Never free.",
         strongest=True,
         tier_threshold=200_000, input_per_mtok_high=4.00, output_per_mtok_high=18.00,
     ),
@@ -101,13 +101,11 @@ CATALOG: list[ModelPricing] = [
     # --- Anthropic Claude (platform.claude.com/docs/en/models/overview) ---
     ModelPricing(
         "claude-sonnet-5-6", "Claude Sonnet 5.6", 2.00, 10.00, "anthropic",
-        "The best value: in our own small test it read old letters as well as the "
-        "dearer Opus.",
+        "The best value.",
     ),
     ModelPricing(
         "claude-haiku-5-5", "Claude Haiku 5.5", 0.10, 0.50, "anthropic",
-        "By far the cheapest. In our own small test it got about three times as many "
-        "words wrong as Sonnet.",
+        "By far the cheapest.",
     ),
     ModelPricing(
         "claude-opus-5-6", "Claude Opus 5.6", 4.00, 20.00, "anthropic",
@@ -139,6 +137,32 @@ CATALOG: list[ModelPricing] = [
 ]
 
 _BY_MODEL = {m.model: m for m in CATALOG}
+
+# How well they read old handwriting, by a test that others have published: words right
+# and letters wrong, each in a hundred, and the dollars that a hundred images cost there.
+# That cost can be far above ``cost_per_hundred_letters``, which leaves out thinking. Only
+# what stands there for exactly this model goes in here; "gpt-6-luna" wasn't tested. To
+# refresh: copy the figures by hand, and set the date.
+PUBLISHED_TEST = {
+    "by": "Genea Research",
+    "url": "https://www.genea.ca/rankings/",
+    "date": "2026-12-21",
+}
+PUBLISHED_ACCURACY: dict[str, tuple[float, float, float]] = {
+    "gemini-3.5-flash-lite": (96.55, 0.86, 0.16),
+    "gemini-3.8-flash": (96.39, 0.75, 2.32),
+    "gemini-4-hydrogen": (97.49, 0.6, 4.77),
+    "gemini-3.1-pro-preview": (96.55, 0.78, 6.61),
+    "gemini-4-neon": (97.02, 0.6, 23.20),
+    "gemini-4-carbon": (96.86, 0.6, 4.58),
+    "claude-sonnet-5-6": (96.94, 0.65, 1.57),
+    "claude-haiku-5-5": (95.06, 1.09, 0.14),
+    "claude-opus-5-6": (97.1, 0.61, 3.14),
+    "claude-fable-5-2": (97.33, 0.53, 6.28),
+    "gpt-6.2-sol": (97.02, 0.64, 1.01),
+    "gpt-6.1-terra": (95.69, 0.87, 0.94),
+    "gpt-6.3-astra": (96.78, 0.76, 3.78),
+}
 
 # The models earlier versions offered, and the nearest one offered now. Only for
 # settings that were saved by such a version (see ``config``): someone who picked the

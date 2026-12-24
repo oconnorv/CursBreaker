@@ -390,16 +390,18 @@ def test_every_service_explains_how_to_get_a_key():
     assert "ANTHROPIC_API_KEY" in data["providers"][1]["env_vars"]
 
 
-def test_advanced_settings_offer_the_models_of_one_service():
-    data = client.get("/api/models?provider=anthropic").json()
-    assert data["provider"] == "anthropic" and data["chosen"] == ""
-    assert data["models"][0]["id"] == "claude-sonnet-5-6"  # the best value first
-    assert len(data["models"]) == 4 and "claude.com" in data["pricing_url"]
+def test_advanced_settings_compare_the_models_of_every_service():
+    data = client.get("/api/models").json()
+    by_service = {}
     for m in data["models"]:
+        by_service.setdefault(m["provider"], []).append(m)
         assert m["purpose"] and m["per_hundred_letters"] > 0 and m["input_per_mtok"] > 0
-    _settings(chosen_models={"anthropic": "claude-haiku-5-5"})
-    assert client.get("/api/models?provider=anthropic").json()["chosen"] == "claude-haiku-5-5"
-    assert client.get("/api/models").json()["provider"] == "gemini"  # the active one
+        assert m["own"] is None  # nobody has checked a page yet
+        assert (m["words_right"] is None) == (m["id"] == "gpt-6-luna")  # not in the test
+    assert set(by_service) == {"gemini", "anthropic", "openai"}
+    for models in by_service.values():  # the best value first, and only that one
+        assert [m["best_value"] for m in models] == [True] + [False] * (len(models) - 1)
+    assert data["published_test"]["date"] and len(data["price_lists"]) == 3
 
 
 def test_models_quote_the_price_in_force_today(monkeypatch):
@@ -411,7 +413,7 @@ def test_models_quote_the_price_in_force_today(monkeypatch):
 
     def flash_on(day):
         monkeypatch.setattr(pricing, "date", type("Day", (date,), {"today": classmethod(lambda _: day)}))
-        models = client.get("/api/models?provider=gemini").json()["models"]
+        models = client.get("/api/models").json()["models"]
         return next(m for m in models if m["id"] == "gemini-3.8-flash")
 
     before, after = flash_on(date(2026, 12, 31)), flash_on(date(2027, 1, 1))

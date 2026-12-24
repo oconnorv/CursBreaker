@@ -169,6 +169,8 @@ class PageResult(BaseModel):
     lines: list[TranscribedLine]
     plain_text: str
     read_by: str = ""  # the model that read it; empty if no AI service did
+    # Its text as the model read it, kept from when a person first changes the page.
+    read_text: str | None = None
     version: int = 1  # which text of this page it is, if it was read or typed again
     problem: str = ""  # why it couldn't be read, for the person at the screen
 

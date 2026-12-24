@@ -362,10 +362,11 @@ def test_pasting_a_key_means_that_it_is_used(browser):
 
 def test_the_models_of_the_plan_are_offered_without_a_price(browser):
     _go_there_and_back(browser)
-    listed = browser.get("/api/models").json()
-    assert listed["on_plan"] is True
-    assert [m["id"] for m in listed["models"]] == ["gpt-6.2-sol", "gpt-6.2-new"]
-    assert listed["models"][1]["input_per_mtok"] is None
+    models = browser.get("/api/models").json()["models"]
+    listed = [m for m in models if m["provider"] == "openai"]
+    assert [m["id"] for m in listed] == ["gpt-6.2-sol", "gpt-6.2-new"]
+    assert listed[1]["input_per_mtok"] is None
+    assert [m["on_plan"] for m in models] == [m["provider"] == "openai" for m in models]
 
 
 def test_the_way_back_is_not_written_into_the_log():
