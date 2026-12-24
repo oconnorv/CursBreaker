@@ -1005,3 +1005,11 @@ def test_a_sleeping_computer_is_not_a_closed_browser(monkeypatch):
     with pytest.raises(Stop):
         threads[0]()
     assert not quits
+
+
+def test_the_logo_is_there_and_not_read_out():
+    page = client.get("/").text
+    assert re.search(r'<img class="logo" src="/static/logo\.svg" alt=""', page)
+    for name in ("logo.svg", "favicon.svg", "favicon.png"):
+        assert f"/static/{name}" in page
+        assert client.get(f"/static/{name}").headers["content-type"].startswith("image/")
