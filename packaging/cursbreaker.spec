@@ -18,6 +18,7 @@ from PyInstaller.utils.hooks import (
 
 datas = [
     ("../src/cursbreaker/static", "cursbreaker/static"),
+    ("../src/cursbreaker/published_test.json", "cursbreaker"),
     ("../src/cursbreaker/fonts", "cursbreaker/fonts"),
     ("../src/cursbreaker/tessdata", "cursbreaker/tessdata"),
 ]
@@ -34,6 +35,7 @@ hiddenimports = collect_submodules("uvicorn")
 for pkg in (
     "fastapi", "starlette", "google.genai", "anthropic", "openai",
     "pymupdf", "lxml", "tesserocr",
+    "boto3", "botocore", "google.cloud.storage", "azure.storage.blob", "azure.identity",
 ):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
     datas += pkg_datas

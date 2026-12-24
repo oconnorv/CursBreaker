@@ -16,7 +16,7 @@
       look.text = saved("cb.text");
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=40" />
+  <link rel="stylesheet" href="/static/styles.css?v=41" />
   <link rel="icon" type="image/png" href="/static/favicon.png" />
 </head>
 <body>
@@ -112,13 +112,17 @@
             <div class="actions">
               <button id="browse" class="btn" type="button">Choose files&hellip;</button>
               <button id="browse-folder" class="btn" type="button">Choose a whole folder&hellip;</button>
+              <!-- Once a place is set in Advanced settings -->
+              <button id="from-place" class="btn" type="button" aria-describedby="from-place-name" hidden>Add the scans from your usual place</button>
             </div>
+            <p id="from-place-name" class="hint path" hidden></p>
             <p class="hint">Or drag them here. Pictures
               (<abbr title="Tagged Image File Format">TIFF</abbr>, <abbr title="Joint Photographic Experts Group">JPEG</abbr>, <abbr title="Portable Network Graphics">PNG</abbr>, <abbr title="Graphics Interchange Format">GIF</abbr>)
               and <abbr title="Portable Document Format">PDF</abbr> files. Your own files are never changed.</p>
             <input type="file" id="file-input" multiple accept=".tif,.tiff,.jpg,.jpeg,.png,.gif,.pdf" hidden />
           </div>
           <p id="files-status"></p>
+          <button id="fetch-stop" class="btn" type="button" hidden>Stop getting scans</button>
           <!-- role="list" is explicit: Safari and VoiceOver drop it from lists without bullets. -->
           <ul id="staged" class="staged" role="list" aria-labelledby="files-status"></ul>
           <button id="unstage" class="btn" type="button" hidden>Take all of them off the list</button>
@@ -202,8 +206,9 @@
       <div id="finished-files" hidden>
         <h3 id="files-ready" tabindex="-1">Your files</h3>
         <p id="folder-problem" class="notice warn" role="alert" hidden></p>
+        <button id="save-again" class="btn" type="button" hidden>Try to save them again</button>
         <div id="folder-line" class="chosen">
-          <p>They are saved on this computer in <span id="folder-name" class="path"></span></p>
+          <p><span id="folder-where"></span> <span id="folder-name" class="path"></span></p>
           <button id="open-folder" class="btn" type="button">Open the folder</button>
         </div>
         <ul id="results" class="results" role="list" aria-labelledby="files-ready"></ul>
@@ -283,6 +288,9 @@
       <legend class="sr-only">Model</legend>
     </fieldset>
     <div id="model-prices" class="hint"></div>
+    <label class="choice"><input type="checkbox" data-setting="update_figures" />
+      <span>Keep the figures of the published test up to date
+      <span class="hint">When you open these settings, CursBreaker asks its page on GitHub for newer ones, once a week at most. They are shown the next time you open the settings. Nothing about your pages is sent.</span></span></label>
 
     <h3>How it reads handwriting</h3>
     <fieldset class="choices">
@@ -346,6 +354,16 @@
       <span>Look for printed words on handwritten pages too, to mark their places more exactly
       <span class="hint">It takes a second or two more for each page, and never changes the text.</span></span></label>
 
+    <h3>Where your scans are</h3>
+    <div class="field">
+      <label for="scans_from">Usual place of your scans</label>
+      <div class="field-row">
+        <input type="text" id="scans_from" data-setting="scans_from" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="scans-from-hint" />
+        <button id="choose-scans-from" class="btn" type="button">Choose&hellip;</button>
+      </div>
+      <p id="scans-from-hint" class="hint">Leave this empty if you choose your scans yourself. Otherwise, step 2 gets a button that adds all scans in this folder. Type or paste a folder of this computer, or an address in the cloud: <span class="path">s3://bucket/folder</span> (Amazon S3), <span class="path">gs://bucket/folder</span> (Google Cloud Storage), or <span class="path">https://account.blob.core.windows.net/container/folder</span> (Azure). A web link to a single scan works too. Scans from the cloud are copied to this computer first.</p>
+    </div>
+
     <h3>Finished files</h3>
     <fieldset id="outputs" class="checks" aria-describedby="outputs-hint">
       <legend>Kinds of files to make</legend>
@@ -360,10 +378,10 @@
       <div class="field">
         <label for="results_folder">Folder for finished files</label>
         <div class="field-row">
-          <input type="text" id="results_folder" data-setting="results_folder" autocomplete="off" spellcheck="false" />
+          <input type="text" id="results_folder" data-setting="results_folder" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="results-folder-hint" />
           <button id="choose-results-folder" class="btn" type="button">Choose&hellip;</button>
         </div>
-        <p class="hint">Every batch gets a folder of its own in it.</p>
+        <p id="results-folder-hint" class="hint">A folder of this computer, or an address in the cloud like those above. Every batch gets a folder of its own in it.</p>
       </div>
       <div class="field">
         <label for="language">Language of the documents</label>
@@ -376,6 +394,44 @@
         <p id="confidence-hint" class="hint">From 0 to 100. Some library systems leave out words with a low number.</p>
       </div>
     </div>
+
+    <details id="cloud-keys" class="more">
+      <summary>Keys for cloud storage</summary>
+      <p>You only need these for a private bucket, and only if this computer isn't signed in to that cloud already. CursBreaker tries the computer's own sign-in first. The keys are kept on this computer, and are sent only to the storage they are for.</p>
+      <h4>Amazon S3, and services that work like it</h4>
+      <div class="fields">
+        <div class="field">
+          <label for="s3_key_id">Access key ID</label>
+          <input type="text" id="s3_key_id" data-setting="s3_key_id" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label for="s3_secret">Secret access key</label>
+          <input type="text" id="s3_secret" data-secret="s3_secret" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="s3_secret-state" />
+          <p id="s3_secret-state" class="hint"></p>
+          <button class="btn" type="button" data-forget="s3_secret" aria-label="Remove the secret access key" hidden>Remove it</button>
+        </div>
+        <div class="field">
+          <label for="s3_endpoint">Address of the service (endpoint)</label>
+          <input type="text" id="s3_endpoint" data-setting="s3_endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="s3-endpoint-hint" />
+          <p id="s3-endpoint-hint" class="hint">Leave this empty for Amazon. Backblaze B2, Wasabi, Cloudflare R2 and others tell you theirs, for example <span class="path">s3.us-west-004.backblazeb2.com</span>.</p>
+        </div>
+      </div>
+      <h4>Google Cloud Storage</h4>
+      <div class="field">
+        <label for="gcs_key">Key of a service account</label>
+        <textarea id="gcs_key" data-secret="gcs_key" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="gcs-hint gcs_key-state"></textarea>
+        <p id="gcs-hint" class="hint">Google gives you a JSON file. Open it in a text editor, and paste all that is in it.</p>
+        <p id="gcs_key-state" class="hint"></p>
+        <button class="btn" type="button" data-forget="gcs_key" aria-label="Remove the key for Google Cloud Storage" hidden>Remove it</button>
+      </div>
+      <h4>Azure Blob Storage</h4>
+      <div class="field">
+        <label for="azure_key">Access key of the storage account, or a <abbr title="shared access signature">SAS</abbr> token</label>
+        <input type="text" id="azure_key" data-secret="azure_key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="azure_key-state" />
+        <p id="azure_key-state" class="hint"></p>
+        <button class="btn" type="button" data-forget="azure_key" aria-label="Remove the key for Azure Blob Storage" hidden>Remove it</button>
+      </div>
+    </details>
 
     <div class="actions">
       <button id="recommended" class="btn" type="button">Put everything back as recommended</button>
@@ -483,9 +539,7 @@
   </dialog>
 
   <footer class="credits" role="contentinfo">
-    Created by John O'Connor at
-    <a href="https://www.cmlibrary.org/services/archives-and-special-collections" target="_blank" rel="noopener noreferrer">Charlotte Mecklenburg Library</a>
-    using
+    Created by John O'Connor using
     <a href="https://claude.ai/code" target="_blank" rel="noopener noreferrer">Claude Code</a>.
     Based on work by Mark Humphries at
     <a href="https://generativehistory.substack.com/p/gemini-3-solves-handwriting-recognition" target="_blank" rel="noopener noreferrer"><cite>Generative History</cite></a>.
@@ -496,9 +550,9 @@
   </footer>
 
   <script src="/static/common.js?v=1"></script>
-  <script src="/static/settings.js?v=2"></script>
-  <script src="/static/files.js?v=1"></script>
+  <script src="/static/settings.js?v=3"></script>
+  <script src="/static/files.js?v=2"></script>
   <script src="/static/review.js?v=3"></script>
-  <script src="/static/app.js?v=42"></script>
+  <script src="/static/app.js?v=43"></script>
 </body>
 </html>

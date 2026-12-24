@@ -11,7 +11,10 @@ from __future__ import annotations
 import atexit
 import errno
 import io
+import json
+import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -30,15 +33,13 @@ from PIL import Image
 from pydantic import BaseModel, ValidationError
 from starlette.background import BackgroundTask
 
-from . import __version__, accuracy, chatgpt_plan, jobs, results
-from .config import Settings, load_settings, save_settings
+from . import __version__, accuracy, chatgpt_plan, cloud, figures, jobs, results
+from .config import CLOUD_SECRETS, Settings, load_settings, save_settings
 from .hocr import read_hocr
 from .images import SUPPORTED_EXT, count_content_pages, is_supported, pdf_has_text_layer
 from .pipeline import estimate_usage
 from .pricing import (
     PRICES_AS_OF,
-    PUBLISHED_ACCURACY,
-    PUBLISHED_TEST,
     catalog_for,
     cost_per_hundred_letters,
     current_rates,
@@ -105,10 +106,17 @@ _AUTOSHUTDOWN_STARTED = False
 # --------------------------------------------------------------------------- #
 # Settings
 # --------------------------------------------------------------------------- #
+def _results_root(settings: Settings) -> str:
+    try:
+        return str(results.results_root(settings))
+    except cloud.CloudTrouble:  # it says why once something is to be saved there
+        return settings.results_folder
+
+
 def _settings_view(settings: Settings) -> dict:
     return {
         **settings.public_dict(),
-        "results_root": str(results.results_root(settings)),
+        "results_root": _results_root(settings),
         "chatgpt": {
             "signed_in": chatgpt_plan.signed_in(),
             "account": chatgpt_plan.account(),
@@ -136,7 +144,14 @@ def update_settings(payload: dict):
                     changed["chatgpt_plan"] = False  # they want it to be used
         elif name == "chosen_models" and isinstance(value, dict):
             changed[name].update(value)  # "" puts a service back to its best value
+        elif name in CLOUD_SECRETS:
+            if value is None:
+                changed[name] = ""  # forget it
+            elif value:
+                changed[name] = _checked_cloud_key(name, str(value))
         elif name in changed:
+            if name in ("scans_from", "results_folder"):
+                value = _checked_place(str(value), name)
             changed[name] = value
     try:
         settings = Settings.model_validate(changed).normalized()
@@ -166,6 +181,52 @@ def _checked_key(key: str, info) -> str:
             "above if that is the one you want to use.",
         )
     return key
+
+
+def _checked_place(text: str, name: str) -> str:
+    """A folder of this computer, or an address in the cloud."""
+    text = text.strip().strip('"').strip()
+    try:
+        address = cloud.parse(text)
+    except cloud.CloudTrouble as trouble:
+        raise HTTPException(400, str(trouble)) from trouble
+    if address and address.kind == "web" and name == "results_folder":
+        raise HTTPException(400, "Files can't be saved to an ordinary web link, only read from it.")
+    return str(address) if address else text
+
+
+def _checked_cloud_key(name: str, key: str) -> str:
+    key = key.strip()
+    if name == "gcs_key":
+        try:
+            parts = json.loads(key)
+            fits = bool(parts["client_email"] and parts["private_key"])
+        except (ValueError, KeyError, TypeError):
+            fits = False
+        if not fits:
+            raise HTTPException(
+                400, "This isn't a key for Google Cloud. Open the JSON file that Google gave "
+                "you in a text editor, and paste all that is in it.",
+            )
+    return key
+
+
+class Place(BaseModel):
+    address: str
+
+
+@app.post("/api/cloud/check")
+def check_cloud(place: Place):
+    """Whether an address in the cloud can be opened, for when it is entered. It only
+    looks: whether files can be saved there shows with the first one."""
+    try:
+        address = cloud.parse(place.address)
+        if address is None:
+            raise HTTPException(400, "This isn't an address in the cloud.")
+        files = cloud.store(address, load_settings()).files(address.path)
+    except cloud.CloudTrouble as trouble:
+        raise HTTPException(400, str(trouble)) from trouble
+    return {"scans": sum(is_supported(file.name) for file in files)}
 
 
 @app.delete("/api/settings/api_key")
@@ -289,6 +350,9 @@ def list_models():
     Each service's best-value model comes first."""
     settings = load_settings()
     own = accuracy.by_model(jobs.workspace())
+    published = figures.current(jobs.workspace())
+    if settings.update_figures:
+        figures.look_for_newer(jobs.workspace())
     on_plan = settings.chatgpt_plan and chatgpt_plan.signed_in()
 
     def entry(info, model: str, best: bool = False) -> dict:
@@ -296,7 +360,7 @@ def list_models():
         # Rates resolved for today: an entry may carry an announced future
         # price, and the UI must quote the one actually in force.
         in_rate, out_rate = current_rates(m) if m else (None, None)
-        words_right, letters_wrong, cost_in_test = PUBLISHED_ACCURACY.get(model, (None,) * 3)
+        tested = published.models.get(model)
         return {
             "id": model,
             "label": m.label if m else model,
@@ -309,9 +373,9 @@ def list_models():
             "per_hundred_letters": round(cost_per_hundred_letters(m), 2) if m else None,
             "input_per_mtok": in_rate,
             "output_per_mtok": out_rate,
-            "words_right": words_right,
-            "letters_wrong": letters_wrong,
-            "cost_in_test": cost_in_test,
+            "words_right": tested and tested.words_right,
+            "letters_wrong": tested and tested.letters_wrong,
+            "cost_in_test": tested and tested.cost,
             "own": own.get(model),
         }
 
@@ -328,7 +392,7 @@ def list_models():
         "own_others": {
             name: found for name, found in own.items() if name not in {m["id"] for m in models}
         },
-        "published_test": PUBLISHED_TEST,
+        "published_test": published.model_dump(mode="json", exclude={"models"}),
         "prices_as_of": PRICES_AS_OF,
         "price_lists": [
             {"company": info.company, "url": info.pricing_url} for info in PROVIDERS.values()
@@ -450,6 +514,7 @@ def clear_staged():
     """Take the added files off the list, so that a new batch can begin, and delete
     the copies that no job needs any more. Files that were added by their path are the
     user's own, and stay where they are."""
+    FETCHING.stop()
     STAGED.clear()
     with _STAGED_PAGES_LOCK:
         STAGED_PAGES.clear()
@@ -508,6 +573,142 @@ def stage_path(req: StagePathRequest):
             STAGED_HAS_TEXT[fid] = None
     threading.Thread(target=_count_pages_bg, args=(new_ids,), daemon=True).start()
     return {"files": staged, "skipped": skipped}
+
+
+class Fetching:
+    """Getting scans from the cloud. They go where uploaded files go, and onto the
+    list one by one, so that those that are here can be used if the rest fail."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._from: dict[str, str] = {}  # where each file on the list is from
+        self._run = 0  # each one has a number, so that an old one can't go on
+        self._state = self._nothing()
+
+    @staticmethod
+    def _nothing() -> dict:
+        return {"active": False, "done": 0, "files": 0, "bytes": 0, "bytes_done": 0,
+                "skipped": 0, "problem": ""}
+
+    def state(self) -> dict:
+        with self._lock:
+            return dict(self._state)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._run += 1
+            self._state["active"] = False
+
+    def begin(self, address: cloud.Address) -> dict:
+        with self._lock:
+            if self._state["active"]:
+                raise HTTPException(409, "Scans are already on their way.")
+            self._run += 1
+            run, self._state = self._run, self._nothing() | {"active": True}
+        try:
+            store = cloud.store(address, load_settings())
+            found = store.files(address.path)
+            scans = [file for file in found if is_supported(file.name)]
+            if not scans:
+                raise HTTPException(400, f"There are no scans at {address}")
+            here = {self._from.get(id) for id in list(STAGED)}
+            new = [file for file in scans if self._name(address, file) not in here]
+            size = sum(file.size for file in new)
+            if size > shutil.disk_usage(jobs.uploads()).free - 500_000_000:
+                raise HTTPException(
+                    507, "There isn't enough disk space for these scans. Delete something you "
+                    "no longer need, or put fewer of them into one folder.",
+                )
+        except cloud.CloudTrouble as trouble:
+            self.stop()
+            raise HTTPException(400, str(trouble)) from trouble
+        except BaseException:
+            self.stop()
+            raise
+        with self._lock:
+            if run == self._run:
+                self._state |= {"files": len(new), "bytes": size, "skipped": len(found) - len(scans)}
+        threading.Thread(target=self._work, args=(run, address, store, new), daemon=True).start()
+        return self.state()
+
+    @staticmethod
+    def _name(address: cloud.Address, file: cloud.Entry) -> str:
+        return f"{address.kind} {address.bucket} {file.path}"
+
+    def _work(self, run: int, address, store, files) -> None:
+        class Stopped(Exception):
+            pass
+
+        before, problem = 0, ""
+
+        def going_on(done: int) -> None:
+            with self._lock:
+                if run != self._run:
+                    raise Stopped
+                self._state["bytes_done"] = before + done
+
+        try:
+            for file in files:
+                file_id = uuid.uuid4().hex
+                folder = jobs.uploads() / file_id
+                folder.mkdir(parents=True, exist_ok=True)
+                name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", file.name)
+                try:
+                    store.download(file, folder / name, going_on)
+                except BaseException:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise
+                with self._lock:
+                    if run != self._run:
+                        shutil.rmtree(folder, ignore_errors=True)
+                        return
+                    with _STAGED_PAGES_LOCK:
+                        STAGED_PAGES[file_id] = STAGED_HAS_TEXT[file_id] = None
+                    STAGED[file_id] = folder / name
+                    self._from[file_id] = self._name(address, file)
+                    self._state["done"] += 1
+                before += file.size
+                _count_pages_bg([file_id])
+        except Stopped:
+            return
+        except cloud.CloudTrouble as trouble:
+            problem = str(trouble)
+        except OSError as exc:
+            problem = "There is no space left on the disk." if exc.errno == errno.ENOSPC else str(exc)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Getting the scans came to an end")
+            problem = str(exc) or type(exc).__name__
+        with self._lock:
+            if run == self._run:
+                self._state |= {"active": False, "problem": problem}
+
+
+FETCHING = Fetching()
+
+
+@app.post("/api/stage-from")
+def stage_from():
+    """Add the scans from the place that is set in Advanced settings. Those of this
+    computer are on the list at once, and those from the cloud arrive one by one."""
+    place = load_settings().scans_from
+    try:
+        address = cloud.parse(place)
+    except cloud.CloudTrouble as trouble:
+        raise HTTPException(400, str(trouble)) from trouble
+    if address is None:
+        return stage_path(StagePathRequest(path=place)) | {"fetching": None}
+    return {"files": [], "skipped": 0, "fetching": FETCHING.begin(address)}
+
+
+@app.get("/api/fetching")
+def fetching():
+    return FETCHING.state()
+
+
+@app.delete("/api/fetching")
+def stop_fetching():
+    FETCHING.stop()
+    return FETCHING.state()
 
 
 def _drive_roots() -> list[dict]:
@@ -719,6 +920,8 @@ def save_job_results(job_id: str):
 @app.post("/api/jobs/{job_id}/open-folder")
 def open_folder(job_id: str):
     job = _job(job_id)
+    if "://" in job.results_folder:
+        raise HTTPException(400, "This folder is in the cloud. Open it in your browser.")
     folder = Path(job.results_folder or "-")
     if not folder.is_dir():
         raise HTTPException(404, "The folder isn't there any more.")
@@ -1088,7 +1291,7 @@ def start_autoshutdown(
                 _LAST_PING_AT, grace_seconds,
                 jobs_running=jobs.any_working() or chatgpt_plan.signing_in(),
             ):
-                jobs.tidy_up()  # it can take a while, so before the clock is ticking
+                jobs.tidy_up(wait_for_cloud=True)  # it can take a while, so before the clock is ticking
                 _quit_process()
                 return
 

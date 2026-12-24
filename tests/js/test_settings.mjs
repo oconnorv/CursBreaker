@@ -161,3 +161,27 @@ check("the last box can't be unticked", boxes[0].checked && saved.length === 3 &
 page.answer = (method, url, body) => (url === "/api/settings" ? page.refuse(400, "This can't be saved: pdf_dpi") : base(method, url, body));
 await run("saveAdvanced")({ pdf_dpi: 1 });
 equal("what can't be saved isn't passed over", $("advanced-status").textContent, "Not saved: This can't be saved: pdf_dpi");
+
+// --- places in the cloud, and keys for it ------------------------------------------------------------- //
+let opens = true;
+page.answer = (method, url, body) => (url !== "/api/cloud/check" ? base(method, url, body)
+  : opens ? { scans: 1 } : page.refuse(400, "Amazon S3 doesn't let CursBreaker into letters."));
+await run("savePlace")("scans_from", "s3://letters/1862");
+equal("a place in the cloud is tried at once", $("advanced-status").textContent, "This place can be opened. There is 1 scan in it.");
+opens = false;
+await run("savePlace")("results_folder", "s3://letters/done");
+check("if it can't be opened, it says so, though it is saved", /^It is saved, but it can't be opened yet\. Amazon S3 doesn't let/.test($("advanced-status").textContent)
+  && settings.results_folder === "s3://letters/done", $("advanced-status").textContent);
+page.requests.length = 0;
+await run("savePlace")("scans_from", "/home/me/Scans");
+check("a folder of this computer needs no trying", !page.requests.some((r) => r.url === "/api/cloud/check") && $("advanced-status").textContent === "");
+saved.length = 0;
+const secret = { value: " hush ", dataset: { secret: "s3_secret" } };
+await run("saveSecret")(secret);
+check("a key is saved, and is gone from the screen", saved[0].s3_secret === "hush" && secret.value === "", saved);
+settings.cloud_keys = { ...settings.cloud_keys, s3_secret: true };
+run("take")(structuredClone(settings));
+run("showAdvanced")();
+check("that there is one is said, but not which", /A key is saved/.test($("s3_secret-state").textContent) && !$("s3_secret-state").textContent.includes("hush"));
+await run("forgetSecret")({ target: { dataset: { forget: "s3_secret" } } });
+check("it can be removed", saved.at(-1).s3_secret === null);

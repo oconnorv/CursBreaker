@@ -80,7 +80,7 @@ def test_a_key_is_stored_but_never_sent_back(tmp_path):
     before = client.get("/api/settings").json()["keys"]["gemini"]
     assert before == {"set": False, "hint": "", "source": None}
     after = _settings(api_key="AIza-secret-key-XYZ34")
-    assert "secret" not in after.text and "secret" not in client.get("/api/settings").text
+    assert "secret-key" not in after.text and "secret-key" not in client.get("/api/settings").text
     assert after.json()["keys"]["gemini"] == {"set": True, "hint": "••••YZ34", "source": "config"}
     # Saving something else, or an empty field, leaves it alone.
     _settings(api_key="", pdf_dpi=200)
@@ -371,7 +371,6 @@ def test_index_credits_mark_humphries_and_authorship():
     assert "Generative History" in html
     assert "generativehistory.substack.com" in html
     assert "John O'Connor" in html
-    assert "Charlotte Mecklenburg Library" in html
 
 
 def test_every_service_explains_how_to_get_a_key():

@@ -283,6 +283,10 @@ function showAdvanced() {
     else field.value = value;
   }
   $("results_folder").placeholder = settings.results_root;
+  for (const [name, there] of Object.entries(settings.cloud_keys)) {
+    $(`${name}-state`).textContent = there ? "A key is saved. It isn't shown here. Paste another one to replace it." : "";
+    $("advanced").querySelector(`[data-forget=${name}]`).hidden = !there;
+  }
   const outputs = settings.outputs;
   for (const box of $("outputs").querySelectorAll("input")) {
     box.checked = !outputs.length || outputs.includes(box.value);
@@ -296,9 +300,47 @@ async function saveAdvanced(values) {
   showAdvanced();
 }
 
+const inCloud = (place) => /:\/\//.test(place || "");
+
+// A place in the cloud is tried at once: nobody should find out in the middle of a batch
+// that a key is missing.
+async function savePlace(name, place) {
+  await saveAdvanced({ [name]: place });
+  const saved = settings[name];
+  if ($("advanced-status").textContent || !inCloud(saved)) return;
+  tellAdvanced("Saved. Trying to open it…", false);
+  let message, bad = false;
+  try {
+    const { scans } = await api("POST", "/api/cloud/check", { address: saved });
+    message = name === "scans_from" ? `This place can be opened. There ${scans === 1 ? "is" : "are"} ${count(scans, "scan")} in it.`
+      : "This place can be opened. Whether files can be saved there shows with the first one.";
+  } catch (e) { message = `It is saved, but it can't be opened yet. ${why(e)}`; bad = true; }
+  if (settings[name] === saved) tellAdvanced(message, bad);
+}
+
+async function saveSecret(field) {
+  const name = field.dataset.secret, key = field.value.trim();
+  if (!key) return;
+  await saveAdvanced({ [name]: key });
+  if ($("advanced-status").textContent) return;
+  field.value = "";
+  tellAdvanced("The key is saved.", false);
+}
+
+async function forgetSecret(event) {
+  const name = event.target.dataset.forget;
+  if (!name) return;
+  await saveAdvanced({ [name]: null });
+  if ($("advanced-status").textContent) return;
+  tellAdvanced("The key has been removed.", false);
+  $(name).focus();
+}
+
 function advancedChanged(event) {
   const field = event.target, name = field.dataset.setting;
+  if (field.dataset.secret) { saveSecret(field); return; }
   if (!name) return;
+  if (name === "scans_from" || name === "results_folder") { savePlace(name, field.value); return; }
   if (!field.checkValidity()) {
     field.setAttribute("aria-invalid", "true");
     tellAdvanced(`Not saved: ${field.labels[0].textContent.trim()}. ${field.validationMessage}`);
@@ -474,8 +516,13 @@ function wireSettings() {
   $("print-languages").addEventListener("change", (e) => saveTicked(
     $("print-languages"), "tesseract_language", e.target, (codes) => codes.join("+")));
   $("choose-results-folder").onclick = async () => {
-    const folder = await chooseFolder("Choose the folder for finished files", settings.results_root);
-    if (folder) await saveAdvanced({ results_folder: folder });
+    const folder = await chooseFolder("Choose the folder for finished files", inCloud(settings.results_root) ? "" : settings.results_root);
+    if (folder) await savePlace("results_folder", folder);
   };
+  $("choose-scans-from").onclick = async () => {
+    const folder = await chooseFolder("Choose the folder with your scans", inCloud(settings.scans_from) ? "" : settings.scans_from, true);
+    if (folder) await savePlace("scans_from", folder);
+  };
+  $("cloud-keys").addEventListener("click", forgetSecret);
   $("recommended").onclick = putBack;
 }

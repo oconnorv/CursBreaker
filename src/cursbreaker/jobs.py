@@ -31,8 +31,8 @@ from PIL import Image
 from platformdirs import user_data_dir
 from pydantic import BaseModel, PrivateAttr
 
-from . import accuracy, results
-from .config import APP_NAME, Settings, load_settings, write_whole
+from . import accuracy, cloud, results
+from .config import APP_NAME, CLOUD_SECRETS, Settings, load_settings, write_whole
 from .hocr import read_hocr
 from .images import count_content_pages, page_stems
 from .models import PageResult, TokenUsage
@@ -192,6 +192,7 @@ class Job(BaseModel):
             "waiting": self._waiting,
             "results": [self._public_file(f) for f in list(self.files) if f.tried],
             "folder": self.results_folder,
+            "folder_in_cloud": "://" in self.results_folder,
             "folder_problem": self.results_problem,
             "tokens": usage_view(self.usage),
         }
@@ -242,7 +243,8 @@ class Job(BaseModel):
 
     # ---- keeping its record ------------------------------------------------ #
     def save(self) -> None:
-        keys = {info.key_field for info in PROVIDERS.values()}  # never written down here
+        # Never written down here.
+        keys = {*CLOUD_SECRETS, *(info.key_field for info in PROVIDERS.values())}
         with self._record_lock:
             write_whole(
                 self._folder / _RECORD, self.model_dump_json(exclude={"settings": keys})
@@ -548,7 +550,7 @@ class Job(BaseModel):
     def save_results(self) -> None:
         """Put finished files into the person's folder. If that can't be done, say why
         in ``results_problem``, and keep them here until it can."""
-        problem = ""
+        problem, settings = "", load_settings()
         with self._outputs_lock:
             for file in self.files:
                 if not (file.unsaved and file.has_text):
@@ -558,22 +560,26 @@ class Job(BaseModel):
                     self.bring_up_to_date(file, file.names)
                     if not self.results_folder:
                         day = datetime.fromtimestamp(self.started).strftime("%Y-%m-%d")
-                        folder = results.new_folder(load_settings(), f"{day} {self.name}")
+                        folder = results.new_folder(settings, f"{day} {self.name}")
                         self.results_folder = str(folder)
-                    folder = Path(self.results_folder)
+                    folder = cloud.parse(self.results_folder) or Path(self.results_folder)
                     for kind, name in file.names.items():
                         file.saved[kind] = results.put(
-                            self._folder / name, folder, name, file.saved.get(kind)
+                            self._folder / name, folder, name, file.saved.get(kind), settings
                         )
                 except Exception as exc:
                     log.warning("Could not save the results", exc_info=True)
                     file.unsaved = True
                     problem = _why_not_saved(exc)
+                    if isinstance(exc, cloud.CloudTrouble):
+                        break  # it would only take as long again with the next file
             self.results_problem = problem
         self._save_if_possible()
 
 
 def _why_not_saved(exc: Exception) -> str:
+    if isinstance(exc, cloud.CloudTrouble):
+        return str(exc)
     code = getattr(exc, "errno", None)
     if code == errno.ENOSPC:
         return "There is no space left on the disk."
@@ -673,7 +679,21 @@ def open_workspace(
     for job in sorted(JOBS.values(), key=lambda job: job.started):
         JOBS[job.id] = JOBS.pop(job.id)
     tidy_up()
+    # Nobody should have to wait for the cloud before the program opens.
+    if any(job.unsaved and not job.busy for job in JOBS.values()):
+        threading.Thread(target=_save_what_waits, args=(list(JOBS.values()),), daemon=True).start()
     return folder
+
+
+def _save_what_waits(waiting: list[Job]) -> None:
+    for job in waiting:
+        if job.unsaved and not job.busy:
+            job.save_results()
+
+
+def _goes_to_cloud(job: Job) -> bool:
+    where = job.results_folder or load_settings().results_folder
+    return "://" in (where or os.environ.get("CURSBREAKER_RESULTS_DIR", ""))
 
 
 def _in_use(folder: Path, is_running: Callable[[str], bool]) -> bool:
@@ -684,16 +704,17 @@ def _in_use(folder: Path, is_running: Callable[[str], bool]) -> bool:
     return bool(address) and is_running(address)
 
 
-def tidy_up() -> None:
+def tidy_up(wait_for_cloud: bool = False) -> None:
     """When the program begins and when it ends: put corrections into the person's
-    folder that aren't there yet, and delete what nobody will come back for."""
+    folder that aren't there yet, and delete what nobody will come back for. What goes
+    to the cloud is left for the next time, unless there is time for it."""
     if _WORKSPACE is None:
         return
     size = kept = 0
     for job in reversed(list(JOBS.values())):
         if job.busy:
             continue
-        if job.unsaved:
+        if job.unsaved and (wait_for_cloud or not _goes_to_cloud(job)):
             job.save_results()
         if job.unsaved or job.unfinished:
             continue

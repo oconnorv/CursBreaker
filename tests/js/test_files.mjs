@@ -80,6 +80,43 @@ await run("unstage")();
 check("all of them", run("staged").length === 0 && says() === "" && $("unstage").hidden
   && page.requests.some((r) => r.url === "/api/clear"));
 
+// --- the usual place, here or in the cloud ------------------------------------------------- //
+check("without a usual place there is no button for it", $("from-place").hidden);
+run("settings.scans_from = 's3://letters/1862'; showPlace()");
+check("with one there is, and it says which", !$("from-place").hidden && $("from-place-name").textContent === "s3://letters/1862");
+let coming = { active: true, done: 0, files: 3, bytes: 3000000, bytes_done: 500000, skipped: 1, problem: "" };
+let here = [];
+page.answer = (method, url) => {
+  if (url === "/api/stage-from") return { files: [], skipped: 0, fetching: coming };
+  if (url === "/api/fetching") { if (method === "DELETE") coming = { ...coming, active: false }; return coming; }
+  if (url === "/api/staged") return { files: here };
+  return undefined;
+};
+await run("addFromPlace")();
+await page.settle();
+check("it says how far it is", /^Getting scans… 0 of 3 files \(.* of .*\)$/.test(says()) && !$("fetch-stop").hidden && $("from-place").disabled, says());
+page.requests.length = 0;
+await run("transcribe")();
+check("nothing is begun before all are here", /still on their way/.test($("read-problem").textContent) && !page.requests.some((r) => r.url === "/api/process"));
+here = [{ id: "c1", name: "p1.tif", pages: 1, has_text: false }];
+coming = { ...coming, done: 1 };
+await page.passTime(1000);
+check("they are on the list one by one", run("staged").length === 1 && /1 of 3 files/.test(says()), says());
+coming = { ...coming, active: false, problem: "Amazon S3 can't be reached." };
+await page.passTime(1000);
+equal("if some are missing, it says so and what to do", says(), "1 file, 1 page. 2 scans are missing. Amazon S3 can't be reached. Press the button again to get the rest.");
+check("and the button is there again", $("fetch-stop").hidden && !$("from-place").disabled);
+coming = { ...coming, active: true, problem: "" };
+await run("addFromPlace")();
+await page.settle();
+await run("stopFetching")();
+await page.passTime(1000);
+check("it can be stopped", /Stopped\. Press the button again/.test(says()), says());
+page.answer = (method, url) => (url === "/api/stage-from" ? page.refuse(400, "There are no scans at s3://letters/1862") : undefined);
+await run("addFromPlace")();
+check("why it can't be done", /There are no scans at/.test(says()) && !$("from-place").disabled, says());
+await run("unstage")();
+
 // --- a whole folder ------------------------------------------------------------------------- //
 const added = [];
 page.answer = (method, url, body) => {

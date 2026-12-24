@@ -73,6 +73,11 @@ async function transcribe() {
     startChoosing();
     return;
   }
+  if (fetching) {
+    problem.textContent = "Some scans are still on their way. Wait until they are here, or stop getting them in step 2.";
+    $("fetch-stop").focus();
+    return;
+  }
   if (!staged.length) {
     problem.textContent = "Add some scans first. See step 2.";
     $("browse").focus();
@@ -327,6 +332,10 @@ function showResults(j) {
   if (!j.results.length) return;
   $("folder-line").hidden = !j.folder;
   $("folder-name").textContent = j.folder;
+  $("folder-where").textContent = (j.folder_problem ? "Those that could be saved are" : "They are saved")
+    + (j.folder_in_cloud ? " in the cloud, in" : " on this computer in");
+  $("open-folder").hidden = j.folder_in_cloud;
+  $("save-again").hidden = !j.folder_problem || isBusy(j);
   $("folder-problem").hidden = !j.folder_problem;
   $("folder-problem").textContent = j.folder_problem
     && `Your files couldn't be put into your folder. ${j.folder_problem} They are safe here in the meantime.`;
@@ -472,6 +481,13 @@ function wireApp() {
     startChoosing();
   };
   afterChoosing = goOnWaiting;
+  $("save-again").onclick = async () => {
+    $("save-again").disabled = true;
+    announce("Saving…");
+    await tellBatch("save");
+    $("save-again").disabled = false;
+    if ($("save-again").hidden) { announce("Your files are saved."); $("files-ready").focus(); }
+  };
   $("open-folder").onclick = async () => {
     try { await api("POST", `/api/jobs/${job.id}/open-folder`); }
     catch (e) { $("folder-problem").hidden = false; $("folder-problem").textContent = why(e); }
