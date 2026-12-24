@@ -227,8 +227,8 @@ function priceOfOne(e) {
   if (e.on_plan) return "It counts toward the limits of your ChatGPT plan.";
   if (e.cost_low === null) return "CursBreaker doesn't know what that costs.";
   const sum = e.cost_high === null ? `${money(e.cost_low)} or more` : about(moneyRange(e.cost_low, e.cost_high));
-  if (e.free_possible) return `That is free with a free ${e.company} key. Otherwise it costs ${sum}.`;
-  return `That costs ${sum}` + (e.or_free ? `, or nothing with a free ${e.company} key: then a smaller model reads it.` : ".");
+  if (e.free_possible) return `That is free with a free ${e.company} key. Otherwise the estimated cost is ${sum}.`;
+  return `Estimated cost: ${sum}` + (e.or_free ? `, or nothing with a free ${e.company} key: then a smaller model reads it.` : ".");
 }
 
 // Have the server give this page another text, and show it. That can take a while, and

@@ -189,7 +189,7 @@ $("again").open = true;
 answer = () => sample("again", { free_possible: false, cost_low: 0.009, cost_high: 0.068 });
 await run("aboutReadingAgain")();
 check("before it is read again, it says by whom, for how much, and that nothing is lost",
-  $("again-note").textContent === "Google Gemini can read it again, with a stronger model. That costs up to 7 cents. "
+  $("again-note").textContent === "Google Gemini can read it again, with a stronger model. Estimated cost: up to 7 cents. "
   + "The text you have now is kept, too." && !$("again-read").hidden, $("again-note").textContent);
 answer = () => sample("again", { ready: false });
 await run("aboutReadingAgain")();
