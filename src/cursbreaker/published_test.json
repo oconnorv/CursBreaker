@@ -1,0 +1,20 @@
+{
+  "by": "Genea Research",
+  "url": "https://www.genea.ca/rankings/",
+  "date": "2026-12-21",
+  "models": {
+    "gemini-3.5-flash-lite": {"words_right": 96.55, "letters_wrong": 0.86, "cost": 0.16},
+    "gemini-3.8-flash": {"words_right": 96.39, "letters_wrong": 0.75, "cost": 2.32},
+    "gemini-4-hydrogen": {"words_right": 97.49, "letters_wrong": 0.6, "cost": 4.77},
+    "gemini-3.1-pro-preview": {"words_right": 96.55, "letters_wrong": 0.78, "cost": 6.61},
+    "gemini-4-neon": {"words_right": 97.02, "letters_wrong": 0.6, "cost": 23.2},
+    "gemini-4-carbon": {"words_right": 96.86, "letters_wrong": 0.6, "cost": 4.58},
+    "claude-sonnet-5-6": {"words_right": 96.94, "letters_wrong": 0.65, "cost": 1.57},
+    "claude-haiku-5-5": {"words_right": 95.06, "letters_wrong": 1.09, "cost": 0.14},
+    "claude-opus-5-6": {"words_right": 97.1, "letters_wrong": 0.61, "cost": 3.14},
+    "claude-fable-5-2": {"words_right": 97.33, "letters_wrong": 0.53, "cost": 6.28},
+    "gpt-6.2-sol": {"words_right": 97.02, "letters_wrong": 0.64, "cost": 1.01},
+    "gpt-6.1-terra": {"words_right": 95.69, "letters_wrong": 0.87, "cost": 0.94},
+    "gpt-6.3-astra": {"words_right": 96.78, "letters_wrong": 0.76, "cost": 3.78}
+  }
+}

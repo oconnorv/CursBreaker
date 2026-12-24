@@ -348,6 +348,17 @@ def _url(result):
     return result["pages"][0]["url"]
 
 
+def test_a_page_checked_completely_shows_how_well_its_model_read(result):
+    def all_checked(lines):
+        _barrel_to_bushel(lines)
+        for line in lines:
+            line["checked"] = True
+
+    _correct(result, all_checked)
+    measured = client.get("/api/models").json()["own_others"]["reader"]
+    assert measured["pages"] == 1 and 90 < measured["words_right"] < 100
+
+
 def test_a_page_that_came_out_badly_can_be_read_by_a_stronger_model(result, stronger):
     _correct(result, _barrel_to_bushel)
     about = client.get(f"{_url(result)}/again").json()

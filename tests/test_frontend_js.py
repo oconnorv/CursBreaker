@@ -63,6 +63,7 @@ def test_the_scripts_are_tested_with_what_the_server_really_says(monkeypatch, pn
         "staged": client.get("/api/staged"), "estimate": client.post("/api/estimate", json=ids),
         "jobs": client.get("/api/jobs"), "job": client.get(f"/api/jobs/{job}"),
         "page": client.get(page), "again": client.get(f"{page}/again"),
+        "fetching": client.get("/api/fetching"),
         "browse": client.get("/api/browse", params={"path": str(png_path.parent)}),
     }.items():
         assert real.status_code == 200, name

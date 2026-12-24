@@ -28,6 +28,10 @@ from .pricing import LARGEST_USEFUL_SIDE, SUCCESSORS, default_model_for, pricing
 
 APP_NAME = "CursBreaker"
 
+# Never sent to the page, nor written into the record of a batch.
+CLOUD_SECRETS = ("s3_secret", "gcs_key", "azure_key")
+CLOUD_KEYS = (*CLOUD_SECRETS, "s3_key_id", "s3_endpoint")
+
 CONTENT_TYPES = ("handwriting", "text", "own")
 
 
@@ -61,6 +65,9 @@ class Settings(BaseModel):
     # for the positions. Twice costs about twice as much.
     mode: str = "one_pass"  # one_pass | two_pass
 
+    # Look for newer figures of the published test (see ``figures``).
+    update_figures: bool = True
+
     # --- Pipeline ---
     # What is on the pages, and so who reads them:
     #   handwriting -> the AI service; its transcription is always the final text.
@@ -82,9 +89,18 @@ class Settings(BaseModel):
     max_dimension: int = LARGEST_USEFUL_SIDE
     preprocess: bool = True
 
+    # --- Folders, here or in the cloud (see ``cloud``) ---
+    scans_from: str = ""  # where the scans usually are, to get them with one button
+    # Keys for the cloud, for when nobody is signed in to it on this computer.
+    s3_key_id: str = ""
+    s3_secret: str = ""
+    s3_endpoint: str = ""  # of a service that works like Amazon's, but isn't
+    gcs_key: str = ""  # the JSON file of a service account
+    azure_key: str = ""  # a key of the storage account, or a SAS token
+
     # --- Output ---
     outputs: list[str] = []  # of pipeline.OUTPUT_FORMATS; empty = all of them
-    results_folder: str = ""  # where finished files go; empty = Documents/CursBreaker
+    results_folder: str = ""  # where finished files go, also in the cloud; empty = Documents/CursBreaker
     word_confidence: int = 95  # x_wconf for words on detected lines
     interpolated_confidence: int = 60  # x_wconf for words on interpolated lines
     # The language of the documents. Screen readers go by it to pronounce the text.
@@ -96,12 +112,12 @@ class Settings(BaseModel):
         return self.chosen_models.get(self.provider) or default_model_for(self.provider)
 
     def as_recommended(self) -> Settings:
-        """The recommended settings, with the person's keys and the service and kind of
-        pages they have chosen."""
+        """The recommended settings, with the person's keys, the service and kind of
+        pages they have chosen, and whether this may ask for newer figures."""
         from .providers import PROVIDERS
 
         own = {
-            "provider", "content_type", "chatgpt_plan",
+            "provider", "content_type", "chatgpt_plan", "update_figures", *CLOUD_KEYS,
             *(info.key_field for info in PROVIDERS.values()),
         }
         return Settings(**self.model_dump(include=own))
@@ -112,7 +128,10 @@ class Settings(BaseModel):
         services are ready."""
         from .providers import PROVIDERS
 
-        data = self.model_dump(exclude={info.key_field for info in PROVIDERS.values()})
+        data = self.model_dump(
+            exclude={*CLOUD_SECRETS, *(info.key_field for info in PROVIDERS.values())}
+        )
+        data["cloud_keys"] = {name: bool(getattr(self, name)) for name in CLOUD_SECRETS}
         entry = pricing_for(self.model)
         data["model"] = self.model
         data["model_label"] = entry.label if entry else self.model

@@ -56,8 +56,9 @@ const SAMPLES = {
   settings: {
     provider: "gemini", chatgpt_plan: false, chosen_models: {}, thinking_level: "", media_resolution: "high",
     temperature: 0.3, max_output_tokens: 16384, mode: "one_pass", content_type: "handwriting",
-    refine_word_boxes: false, tesseract_language: "eng", pdf_dpi: 300, max_dimension: 2576, preprocess: true,
-    outputs: [], results_folder: "", word_confidence: 95, interpolated_confidence: 60, language: "en",
+    update_figures: true, refine_word_boxes: false, tesseract_language: "eng", pdf_dpi: 300, max_dimension: 2576, preprocess: true,
+    outputs: [], scans_from: "", s3_key_id: "", s3_endpoint: "",
+    cloud_keys: { s3_secret: false, gcs_key: false, azure_key: false }, results_folder: "", word_confidence: 95, interpolated_confidence: 60, language: "en",
     model: "gemini-3.5-flash-lite", model_label: "Gemini 3.5 Flash-Lite",
     keys: {
       gemini: { set: true, hint: "••••1234", source: "config" },
@@ -71,7 +72,7 @@ const SAMPLES = {
   jobs: { jobs: [SUMMARY] },
   job: {
     ...SUMMARY, error: "", current: "", stage: "file_done", log: ["a"], log_total: 1, waiting: null,
-    results: [RESULT], folder: "/home/me/Documents/CursBreaker/2026-12-23 letter", folder_problem: "",
+    results: [RESULT], folder: "/home/me/Documents/CursBreaker/2026-12-23 letter", folder_in_cloud: false, folder_problem: "",
     tokens: TOKENS,
   },
   page: {
@@ -80,6 +81,7 @@ const SAMPLES = {
       checked: false, doubt: "", second_reading: [] }],
   },
   again: { ...ESTIMATE, ready: true, again: true, stronger: true, or_free: "" },
+  fetching: { active: false, done: 0, files: 0, bytes: 0, bytes_done: 0, skipped: 0, problem: "" },
   browse: {
     path: "/home/me/Scans", parent: "/home/me", dirs: [{ name: "1887", path: "/home/me/Scans/1887" }],
     supported_files: 12, roots: [{ name: "/", path: "/" }],

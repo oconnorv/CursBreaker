@@ -86,7 +86,7 @@ CATALOG: list[ModelPricing] = [
     ),
     ModelPricing(
         "gemini-3.1-pro-preview", "Gemini 3.1 Pro (preview)", 2.00, 12.00, "gemini",
-        "Among the best in published tests with old handwriting. Never free.",
+        "An older one. Never free.",
         strongest=True,
         tier_threshold=200_000, input_per_mtok_high=4.00, output_per_mtok_high=18.00,
     ),
@@ -101,13 +101,11 @@ CATALOG: list[ModelPricing] = [
     # --- Anthropic Claude (platform.claude.com/docs/en/models/overview) ---
     ModelPricing(
         "claude-sonnet-5-6", "Claude Sonnet 5.6", 2.00, 10.00, "anthropic",
-        "The best value: in our own small test it read old letters as well as the "
-        "dearer Opus.",
+        "The best value.",
     ),
     ModelPricing(
         "claude-haiku-5-5", "Claude Haiku 5.5", 0.10, 0.50, "anthropic",
-        "By far the cheapest. In our own small test it got about three times as many "
-        "words wrong as Sonnet.",
+        "By far the cheapest.",
     ),
     ModelPricing(
         "claude-opus-5-6", "Claude Opus 5.6", 4.00, 20.00, "anthropic",

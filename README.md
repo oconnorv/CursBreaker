@@ -262,9 +262,23 @@ You don't have to change anything here. For larger collections, or if your organ
 has a budget for it, **Advanced settings** offers more choice. A change counts from the
 next batch on, and one button puts everything back as recommended.
 
-- **Model.** Each service has several, from very cheap to very strong, each with its price
-  for 100 letter pages (from 7 cents to about $7). A stronger one is worth it for
-  difficult hands. For clear writing it often makes no difference, so try a few pages first.
+- **Model.** The models of Google Gemini, Anthropic Claude and OpenAI ChatGPT stand side by
+  side in one table. Choosing one also chooses its service. The table shows for each:
+  - **its price** for 100 letter pages, by our estimate (from 7 cents to about $7). The
+    estimate leaves out the thinking that some models do first and that is charged for too,
+    so what 100 pages cost in the published test stands beside it. For some models that is
+    far more.
+  - **its accuracy in a published test**, the
+    [ranking by Genea Research](https://www.genea.ca/rankings/) (English and German
+    handwriting of the 17th to 19th centuries). The table gives the date of the figures.
+    When you open these settings, CursBreaker looks for newer ones on its GitHub page, once a
+    week at most, and shows them the next time. You can turn that off.
+  - **its accuracy on your own pages**, once you have marked every line of a page as
+    checked. CursBreaker compares what the model read with what you made of it, and keeps
+    only the numbers, on your computer. This stays up to date by itself.
+
+  A stronger model is worth it for difficult hands. For clear writing it often makes no
+  difference, so try a few pages first.
 - **How often it reads each page.** Once is recommended. Twice, first for the text and
   then for the place of every line, costs about twice as much; in our tests only the
   smallest models read better that way ([measurements](benchmark/README.md#once-or-twice)).
@@ -273,12 +287,42 @@ next batch on, and one button puts everything back as recommended.
   easier to read.
 - **Print:** the languages to read, and whether to look for printed words on handwritten
   pages too, to mark their places more exactly.
-- **Finished files:** which kinds to make, the folder for them, and the language of the
+- **Where your scans are:** a folder of this computer, or an address
+  [in the cloud](#scans-and-finished-files-in-the-cloud). Step 2 then has a button that adds
+  all scans in it.
+- **Finished files:** which kinds to make, the folder for them (here or in the cloud), and the language of the
   documents, which screen readers need to pronounce the text.
 
 Two more settings are environment variables: `CURSBREAKER_RESULTS_DIR` is the folder for
 finished files if none has been chosen, and `CURSBREAKER_WORK_DIR` is where CursBreaker
 keeps its own copy of batches in progress.
+
+### Scans and finished files in the cloud
+
+You don't need this if your files are on your own computer. If your organization keeps them
+in cloud storage, paste the address into **Advanced settings**, for the scans, for the
+finished files, or for both:
+
+| Storage | Address |
+|---|---|
+| Amazon S3 | `s3://bucket/folder` |
+| Backblaze B2, Wasabi, Cloudflare R2 and others that work like S3 | the same, and the address of the service under **Keys for cloud storage** |
+| Google Cloud Storage | `gs://bucket/folder` |
+| Azure Blob Storage | `https://account.blob.core.windows.net/container/folder` |
+| A single scan on the web | its `https://` link (only to read) |
+
+- **Who is let in:** CursBreaker first uses the sign-in that this computer already has for
+  that cloud, for example one that your IT department has set up. Otherwise it uses the key
+  that you paste under **Keys for cloud storage**, which stays on this computer. Public
+  buckets need neither. Use a key that can only get at this one bucket: it has to list and
+  read files, and also write them if finished files go there.
+- **Scans** are copied to this computer first, and only those directly in the folder, not in
+  folders inside it. The originals aren't changed.
+- **Finished files** stay on this computer if they can't be saved to the cloud, for example
+  without internet, until it works. As in a folder, a file that someone has changed there is
+  not overwritten.
+- **The storage may charge you** for keeping files and for getting them out. CursBreaker's
+  estimates don't include that.
 
 ## Accessibility
 
@@ -321,8 +365,8 @@ The files also say which lines a person has checked:
   correction screen puts a whole line right.
 - **Model names change.** When a service retires a model, CursBreaker goes on with its
   successor if it knows one, and otherwise says which setting to change.
-- **The best-value models are chosen by price and by published tests.** No test of Gemini
-  3.5 Flash-Lite with old handwriting was available, so try a few pages of your own first.
+- **The best-value models are chosen by price and by a published test,** not by a test of
+  CursBreaker itself. Your pages may be easier or harder, so try a few of them first.
 - **Known failure modes** (from the underlying model): text squeezed between lines
   transcribes poorly; very dense or multi-column pages may drop or merge lines.
 - **Very full pages** (a whole newspaper page, say) may not fit in one answer of the
@@ -336,10 +380,12 @@ The files also say which lines a person has checked:
   itself instead of such a PDF. And hOCR files from earlier versions don't record
   where paragraphs begin, so a `.txt` made from one has no blank lines.
 - **Privacy:** your pages are sent to the AI service you choose, when you transcribe, and
-  nowhere else. What it may do with them depends on the service and on whether you pay
+  nowhere else, unless you have finished files saved to the cloud. What it may do with them depends on the service and on whether you pay
   (see [What does it cost?](#what-does-it-cost)), so check it against your institution's
   policy. If your own computer reads them or you
-  type the text yourself, nothing is sent at all.
+  type the text yourself, no page is sent anywhere. Opening Advanced settings asks GitHub for
+  newer accuracy figures, once a week at most. That request says nothing about you or your
+  pages, though GitHub sees your internet address, as every website does. You can turn it off there.
 - **Text you type or paste needs the line breaks of the page.** From them, CursBreaker
   finds the place of about 98 in 100 words. A text without any can't be placed.
 - **PDF/UA:** the PDFs are tagged, but CursBreaker doesn't label them as PDF/UA, because

@@ -132,6 +132,8 @@ async function loadFiles() {
   staged = (await api("GET", "/api/staged")).files;
   showFiles();
   countPages();
+  showPlace();
+  if (settings.scans_from && (await api("GET", "/api/fetching")).active) followFetching();
 }
 
 // The server counts pages in the background, and looks for PDFs with text in them.
@@ -219,6 +221,62 @@ async function addFolder() {
   }
 }
 
+// ---- the usual place, here or in the cloud ------------------------------------------- //
+
+let fetching = false;  // whether scans from the cloud are on their way
+
+function showPlace() {
+  $("from-place").hidden = $("from-place-name").hidden = !settings.scans_from;
+  $("from-place-name").textContent = settings.scans_from;
+}
+
+async function addFromPlace() {
+  $("files-status").textContent = "Looking for scans…";
+  $("from-place").disabled = true;
+  try {
+    const { files, skipped, fetching: now } = await api("POST", "/api/stage-from");
+    if (now) { announce("Getting the scans."); followFetching(); return; }
+    staged.push(...files);
+    showFiles(leftOut(skipped));
+    countPages();
+  } catch (e) {
+    showFiles(why(e));
+  }
+  $("from-place").disabled = false;
+}
+
+// Scans from the cloud arrive one by one. Say how far it is, until all are here.
+async function followFetching(silent = 0) {
+  let now;
+  try {
+    now = await api("GET", "/api/fetching");
+    if (now.done || !now.active) staged = (await api("GET", "/api/staged")).files;
+  } catch (e) {
+    if (silent < 30) { setTimeout(() => followFetching(silent + 1), 1000); return; }
+    now = { active: false, problem: why(e), done: 0, files: 0, skipped: 0 };
+  }
+  const had = document.activeElement === $("fetch-stop");
+  fetching = now.active;
+  $("fetch-stop").hidden = !fetching;
+  $("from-place").disabled = fetching;
+  if (fetching) {
+    showFiles();
+    $("files-status").textContent = `Getting scans… ${number(now.done)} of ${count(now.files, "file")}`
+      + (now.bytes ? ` (${formatBytes(Math.min(now.bytes_done, now.bytes))} of ${formatBytes(now.bytes)})` : "");
+    setTimeout(followFetching, 1000);
+    return;
+  }
+  const missing = now.files - now.done;
+  showFiles(now.problem ? `${missing === 1 ? "One scan is" : `${number(missing)} scans are`} missing. ${now.problem} Press the button again to get the rest.`
+    : missing ? "Stopped. Press the button again to get the rest." : now.files ? leftOut(now.skipped) : "All of its scans are on the list already.");
+  if (had) $("from-place").focus();
+  countPages();
+}
+
+async function stopFetching() {
+  try { await api("DELETE", "/api/fetching"); } catch (e) { /* it shows */ }
+}
+
 // ---- wiring -------------------------------------------------------------------------- //
 
 function wireFiles() {
@@ -252,6 +310,9 @@ function wireFiles() {
   });
 
   $("browse-folder").onclick = addFolder;
+  $("from-place").onclick = addFromPlace;
+  $("fetch-stop").onclick = stopFetching;
+  whenSettingsChange.push(showPlace);
   $("folder-up").onclick = () => goToFolder(folderAbove);
   $("folder-go").onclick = () => goToFolder($("folder-path").value.trim());
   $("folder-path").addEventListener("keydown", (e) => {

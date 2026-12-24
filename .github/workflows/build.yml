@@ -58,6 +58,6 @@ jobs:
         # the mock-driven tests. This is the failure class the test suite misses
         # because it never imports the live SDK.
         # Tesseract too: without it the tests that read print would only be skipped.
-        run: python -c "import cursbreaker; from google import genai; import tesserocr; print('imports OK')"
+        run: python -c "import cursbreaker; from google import genai; import tesserocr, boto3, azure.identity, azure.storage.blob, google.cloud.storage; print('imports OK')"
       - name: Run tests
         run: pytest -q
