@@ -9,6 +9,7 @@ It bundles, besides the code:
 """
 
 import sys
+from pathlib import Path
 
 from PyInstaller.utils.hooks import (
     collect_all, collect_delvewheel_libs_directory, collect_submodules, copy_metadata,
@@ -19,6 +20,7 @@ datas = [
     ("../src/cursbreaker/published_test.json", "cursbreaker"),
     ("../src/cursbreaker/fonts", "cursbreaker/fonts"),
     ("../src/cursbreaker/tessdata", "cursbreaker/tessdata"),
+    ("../src/cursbreaker/licenses", "cursbreaker/licenses"),
 ]
 
 binaries = []
@@ -39,8 +41,16 @@ for pkg in (
 
 # On Windows, Tesseract's own libraries lie in a folder beside the package.
 datas, binaries = collect_delvewheel_libs_directory("tesserocr", datas=datas, binaries=binaries)
-# The licences of tesserocr and of the libraries in it have to come along.
-datas += copy_metadata("tesserocr") + [("tesseract_licenses.txt", "licenses")]
+# The licenses of all the libraries have to come along. The credits page shows them, and
+# finds them through what each library says about itself.
+sys.path.insert(0, str(Path(SPECPATH).parent / "src"))
+from cursbreaker import credits
+
+datas += copy_metadata("cursbreaker")
+for dist in [*credits.distributions(), *map(credits.metadata.distribution, credits.BUILT_IN)]:
+    datas += copy_metadata(dist.metadata["Name"])
+    datas += [(str(dist.locate_file(f)), str(f.parent)) for f in credits.license_files(dist)
+              if ".." not in f.parts and Path(dist.locate_file(f)).is_file()]
 
 
 a = Analysis(
@@ -51,7 +61,8 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=[],
+    # Only for typing commands into Python, which nobody does here.
+    excludes=["readline"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

@@ -33,7 +33,7 @@ from PIL import Image
 from pydantic import BaseModel, ValidationError
 from starlette.background import BackgroundTask
 
-from . import __version__, accuracy, chatgpt_plan, cloud, figures, jobs, results, tesseract_client
+from . import __version__, accuracy, chatgpt_plan, cloud, credits, figures, jobs, results, tesseract_client
 from .config import CLOUD_SECRETS, Settings, load_settings, save_settings
 from .hocr import read_hocr
 from .images import SUPPORTED_EXT, count_content_pages, is_supported, pdf_has_text_layer
@@ -1389,6 +1389,11 @@ def favicon():
 @app.get("/", response_class=HTMLResponse)
 def index():
     return (STATIC_DIR / "index.html").read_text("utf-8")
+
+
+@app.get("/credits", response_class=HTMLResponse)
+def credits_page():
+    return credits.page()
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

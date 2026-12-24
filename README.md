@@ -407,4 +407,13 @@ all languages. [`docs/bundling-tesseract.md`](docs/bundling-tesseract.md) has th
 - Transcription approach inspired by Mark Humphries' *Generative History* work
   and the [Transcription Pearl](https://github.com/mhumphries2323/Transcription_Pearl)
   GUI.
-- Licensed under **AGPL-3.0-or-later** (see `LICENSE`).
+- Print is read by [Tesseract](https://github.com/tesseract-ocr/tesseract), with its
+  [language data](https://github.com/tesseract-ocr/tessdata_fast) (Apache License 2.0),
+  through [tesserocr](https://github.com/sirfz/tesserocr) (MIT) and
+  [Leptonica](https://github.com/DanBloomberg/leptonica) (BSD).
+- PDF files are read and written by [PyMuPDF and MuPDF](https://github.com/pymupdf/PyMuPDF)
+  (AGPL-3.0). The font of their text is [DejaVu Sans](https://dejavu-fonts.github.io/).
+- The accuracy figures come from [Genea Research](https://www.genea.ca/rankings/).
+- **All the other libraries,** each with its license, are listed in the app: press
+  **credits and licenses** at the bottom of the start page.
+- CursBreaker itself is licensed under **AGPL-3.0-or-later** (see `LICENSE`).
