@@ -587,7 +587,7 @@ def make_provider(settings: Settings) -> Transcriber:
         return chatgpt_plan.Client(settings)
     if not settings.resolved_api_key():
         raise Trouble(
-            "key", f"There is no key for {info.label} yet. Paste one in step 1.",
+            "key", f"There is no key for {info.label} yet. Paste one in step 2.",
             link=info.console_url,
         )
     return _client_module(info.id).Client(settings)

@@ -30,6 +30,8 @@ dependencies = [
     "google-cloud-storage>=3.0",
     "azure-storage-blob>=12.20",
     "azure-identity>=1.17",
+    # Scans from web links (cloud.py), and newer accuracy figures (figures.py).
+    "httpx>=0.27",
     # Tesseract itself, which reads print. Everything else works without it, on the
     # computers it isn't ready-made for: Windows on ARM, and macOS before 15. (Those
     # are listed by their Darwin release. pip 24 and 25 stop with an error when told
@@ -44,7 +46,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "httpx>=0.27", "moto[s3,server]>=5.0"]
+dev = ["pytest>=8.0", "moto[s3,server]>=5.0"]
 
 [project.scripts]
 cursbreaker = "cursbreaker.__main__:main"

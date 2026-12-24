@@ -1,4 +1,4 @@
-// Step 1, who reads the pages, and Advanced settings. Someone who has never heard of a
+// Step 2, who reads the pages, and Advanced settings. Someone who has never heard of a
 // key has to get through this, and someone who wants a certain model has to get it.
 import { check, equal, openPage, sample } from "./page.mjs";
 
@@ -44,7 +44,10 @@ equal("a key is saved for the service it is for", saved, [{ api_key: "AIza-mine"
 check("once it works, only a summary is left, and the key isn't on the screen any more",
   $("who-body").hidden && $("who-summary").textContent === "Google Gemini reads them. The key works." && $("key-input").value === ""
   && !$("key-input").attributes["aria-invalid"], $("who-summary").textContent);
-check("and the next step is next", focused() === $("files-heading"));
+check("without scans, adding some is next", focused() === $("files-heading"));
+run("staged.push({ id: 'a', name: 'a.tif', pages: 1, has_text: false })");
+run("finishChoosing")();
+check("with some, transcribing is", focused() === $("read-heading"));
 
 // --- a key that isn't accepted ------------------------------------------------------------ //
 page = await open(withKeys({ gemini: { set: true, hint: "••••1234", source: "config" } }), "invalid");
@@ -53,7 +56,7 @@ check("it says so before anything is sent", !$("who-body").hidden && /Google Gem
   && $("key-problem").textContent === "Google doesn't accept this key." && !$("key-check").hidden, $("key-state").textContent);
 run("staged.push({ id: 'a', name: 'a.tif' })");
 await run("transcribe")();
-check("nothing is started with it", /doesn't accept your key\. See step 1\./.test($("read-problem").textContent)
+check("nothing is started with it", /doesn't accept your key\. See step 2\./.test($("read-problem").textContent)
   && !page.requests.some((r) => r.url === "/api/process"), $("read-problem").textContent);
 page.answer = server("valid");
 await run("checkKey")();
@@ -144,7 +147,7 @@ check("and is shown", /id="model-other" value="other" checked/.test(listed()) &&
 run("chooseModel")({ target: { name: "model", value: "", dataset: { provider: "anthropic" } } });
 await page.settle();
 equal("a model of another service brings its service along", saved[2], { provider: "anthropic", content_type: "handwriting", chosen_models: { anthropic: "" } });
-check("and what that still needs is said", /Anthropic Claude needs a key first.*step 1/.test($("advanced-status").textContent), $("advanced-status").textContent);
+check("and what that still needs is said", /Anthropic Claude needs a key first.*step 2/.test($("advanced-status").textContent), $("advanced-status").textContent);
 models.models[1].own = { pages: 3, words: 700, words_right: 94.2 };
 models.models[3].on_plan = true;
 await run("loadModels")();

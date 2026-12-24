@@ -4,6 +4,7 @@ import json
 import os
 import time
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -84,3 +85,10 @@ def test_what_is_not_in_order_is_not_kept(tmp_path, asked, monkeypatch, answer):
     assert len(asked) == 1  # not again right away
     (tmp_path / "published_test.json").write_text(answer)
     assert figures.current(tmp_path).date.year < 2030
+
+
+def test_what_downloads_them_comes_with_the_program():
+    # It once was a requirement of the tests only, so that packages came without it.
+    project = (Path(__file__).parents[1] / "pyproject.toml").read_text("utf-8")
+    required = project.partition("\ndependencies = [")[2].partition("\n]")[0]
+    assert '"httpx' in required

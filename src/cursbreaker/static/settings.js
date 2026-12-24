@@ -1,15 +1,15 @@
 "use strict";
-// Who reads the pages (step 1), Advanced settings, and how the page itself looks.
+// Who reads the pages (step 2), Advanced settings, and how the page itself looks.
 // Everything is saved as soon as it is changed. After a change, whatever is listed in
 // `whenSettingsChange` is called.
 
 let settings = {};     // as the server has them; the keys themselves never come back
 let services = [];     // the AI services, as providers.py describes them
 let keyState = "";     // of the chosen service: "", "checking", "works" or "rejected"
-let choosing = false;  // whether step 1 shows the choices, or only what was chosen
+let choosing = false;  // whether step 2 shows the choices, or only what was chosen
 const whenSettingsChange = [];
 
-// ---- step 1: who reads ---------------------------------------------------- //
+// ---- step 2: who reads ---------------------------------------------------- //
 
 const service = () => services.find((s) => s.id === settings.provider);
 const usesService = () => settings.content_type === "handwriting";
@@ -229,8 +229,10 @@ function startChoosing() {
   document.querySelector("input[name=who]:checked").focus();
 }
 
-// What comes after step 1: step 2, or the batch that has been waiting for this.
-let afterChoosing = () => $("files-heading").focus();
+// What comes after step 2: transcribing, once there are scans, or the batch that has been
+// waiting for this.
+const goOn = () => $(staged.length ? "read-heading" : "files-heading").focus();
+let afterChoosing = goOn;
 
 function finishChoosing() {
   choosing = false;
@@ -371,7 +373,7 @@ async function loadModels() {
   const chosen = settings.chosen_models[settings.provider];
   const isChosen = (m) => m.provider === settings.provider && (chosen ? m.id === chosen : m.best_value);
   const other = usesService() && !models.some(isChosen);
-  $("model-intro").textContent = (usesService() ? "" : "At the moment no AI service reads: that is how step 1 is set. Choosing a model here changes that. ")
+  $("model-intro").textContent = (usesService() ? "" : "At the moment no AI service reads: that is how step 2 is set. Choosing a model here changes that. ")
     + "Choosing a model also chooses its service. Each service needs a key of its own, or for ChatGPT, signing in.";
   // Roles, because a table that is laid out as blocks is no table to a screen reader.
   const heads = { price: "Price of 100 pages", test: "Accuracy in a published test", own: "Accuracy on your own pages" };
@@ -428,7 +430,7 @@ async function useModel(provider, model) {
     checkKey();
   }
   if (isSetUp()) tellAdvanced(`${service().label} reads from now on, with ${settings.model_label}.`, false);
-  else tellAdvanced(`${whatIsMissing()} You can do that in step 1 on the start page.`);
+  else tellAdvanced(`${whatIsMissing()} You can do that in step 2 on the start page.`);
   return true;
 }
 

@@ -193,7 +193,7 @@ check("before it is read again, it says by whom, for how much, and that nothing 
   + "The text you have now is kept, too." && !$("again-read").hidden, $("again-note").textContent);
 answer = () => sample("again", { ready: false });
 await run("aboutReadingAgain")();
-check("without a key it says where to set that up", /isn't set up yet\. See step 1/.test($("again-note").textContent)
+check("without a key it says where to set that up", /isn't set up yet\. See step 2/.test($("again-note").textContent)
   && $("again-read").hidden, $("again-note").textContent);
 requests.length = 0;
 type(0, "firt");

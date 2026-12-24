@@ -241,7 +241,7 @@ _ENDED = {
     "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
     "refresh_token_invalidated", "refresh_token_reused",
 }
-_SIGN_IN_AGAIN = "You aren't signed in to ChatGPT any more. Sign in again in step 1."
+_SIGN_IN_AGAIN = "You aren't signed in to ChatGPT any more. Sign in again in step 2."
 
 
 def _http():
