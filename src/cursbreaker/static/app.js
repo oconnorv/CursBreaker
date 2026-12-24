@@ -69,17 +69,17 @@ async function transcribe() {
   problem.textContent = "";
   if (keyState === "rejected") await checkKey();  // a new key can take a minute to work
   if (!readyToRead()) {
-    problem.textContent = `${isSetUp() ? `${service().label} doesn't accept your key.` : whatIsMissing()} See step 1.`;
+    problem.textContent = `${isSetUp() ? `${service().label} doesn't accept your key.` : whatIsMissing()} See step 2.`;
     startChoosing();
     return;
   }
   if (fetching) {
-    problem.textContent = "Some scans are still on their way. Wait until they are here, or stop getting them in step 2.";
+    problem.textContent = "Some scans are still on their way. Wait until they are here, or stop getting them in step 1.";
     $("fetch-stop").focus();
     return;
   }
   if (!staged.length) {
-    problem.textContent = "Add some scans first. See step 2.";
+    problem.textContent = "Add some scans first. See step 1.";
     $("browse").focus();
     return;
   }
@@ -288,12 +288,12 @@ function showWaiting(waiting) {
   box.hidden = !waiting;
 }
 
-// "Use another key or service" leads to step 1 on the start page. Once that is done,
+// "Use another key or service" leads to step 2 on the start page. Once that is done,
 // it leads back, and the batch goes on. (To sign in, the person even leaves the page.)
 const LEFT_WAITING = "cb.left-waiting";
 async function goOnWaiting() {
   const id = sessionStorage.getItem(LEFT_WAITING);
-  if (!id) { $("files-heading").focus(); return; }
+  if (!id) { goOn(); return; }
   try { await api("POST", `/api/jobs/${id}/try-again`); } catch (e) { /* its page shows how it is */ }
   location.hash = `job=${id}`;
 }

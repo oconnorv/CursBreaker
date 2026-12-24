@@ -148,7 +148,7 @@ run("location").hash = "";
 await page.settle();
 await run("transcribe")();
 check("without files it says what is missing, and leads there",
-  /Add some scans first\. See step 2\./.test($("read-problem").textContent) && run("document.activeElement") === $("browse"));
+  /Add some scans first\. See step 1\./.test($("read-problem").textContent) && run("document.activeElement") === $("browse"));
 run("staged.push({ id: 'a', name: 'a.tif', pages: 2, has_text: true })");
 run("showFiles()");
 $("skip-overlay").checked = true;

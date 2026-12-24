@@ -179,8 +179,8 @@ otherwise, each service reads with the model that gives the best value:
 
 ## Using it
 
-1. **Choose how your pages are read.** You do this once.
-2. **Add your scans:** TIFF, JPEG, PNG, GIF or PDF files, or a whole folder.
+1. **Add your scans:** TIFF, JPEG, PNG, GIF or PDF files, or a whole folder.
+2. **Choose how your pages are read.** You do this once.
 3. **Transcribe.** You see what it will cost first.
 
 **Your files are saved as they are finished**, in the folder `CursBreaker` inside your
@@ -288,7 +288,7 @@ next batch on, and one button puts everything back as recommended.
 - **Print:** the languages to read, and whether to look for printed words on handwritten
   pages too, to mark their places more exactly.
 - **Where your scans are:** a folder of this computer, or an address
-  [in the cloud](#scans-and-finished-files-in-the-cloud). Step 2 then has a button that adds
+  [in the cloud](#scans-and-finished-files-in-the-cloud). Step 1 then has a button that adds
   all scans in it.
 - **Finished files:** which kinds to make, the folder for them (here or in the cloud), and the language of the
   documents, which screen readers need to pronounce the text.

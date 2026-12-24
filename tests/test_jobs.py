@@ -279,6 +279,10 @@ def test_an_interrupted_batch_can_be_gone_on_with_after_a_restart(services, ledg
     started = client.post("/api/process", json={"file_ids": [added.json()["files"][0]["id"]]})
     before = jobs.JOBS[started.json()["job_id"]]
     _until(before, "waiting")
+    for _ in range(200):  # it says so a moment before it is written down
+        if '"status":"waiting"' in (before.folder / "job.json").read_text("utf-8"):
+            break
+        time.sleep(0.02)
 
     jobs.open_workspace()  # the next launch finds what was on the disk at that moment
     ((shown),) = client.get("/api/jobs").json()["jobs"]

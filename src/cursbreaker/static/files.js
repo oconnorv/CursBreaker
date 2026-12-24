@@ -1,5 +1,5 @@
 "use strict";
-// Adding scans (step 2). Files that are chosen or dropped are copied to the program's
+// Adding scans (step 1). Files that are chosen or dropped are copied to the program's
 // own folder, since a browser doesn't tell where they are. A whole folder is read
 // where it is. After every change, whatever is listed in `whenFilesChange` is called.
 

@@ -808,9 +808,9 @@ def process(req: ProcessRequest):
     # Print is read on this computer, and a person's own text not at all.
     if settings.content_type == "handwriting" and not is_ready(settings):
         raise HTTPException(
-            400, "Sign in to ChatGPT first, in step 1." if on_plan(settings) else
+            400, "Sign in to ChatGPT first, in step 2." if on_plan(settings) else
             f"There is no key for {provider_info(settings.provider).label} yet. Paste one in "
-            "step 1.",
+            "step 2.",
         )
     job = jobs.new_job(
         paths, settings, outputs=settings.outputs,

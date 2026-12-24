@@ -217,7 +217,7 @@ async function aboutReadingAgain() {
   if (at !== review.index) return;
   $("again-read").hidden = !e.ready;
   $("again-note").textContent = !e.ready
-    ? `${e.provider_label} can read it, but isn't set up yet. See step 1 on the start page.`
+    ? `${e.provider_label} can read it, but isn't set up yet. See step 2 on the start page.`
     : `${e.provider_label} can read it${e.again ? " again" : ""}${e.stronger ? ", with a stronger model" : ""}. `
       + priceOfOne(e)
       + (review.lines.length ? " The text you have now is kept, too." : "");
