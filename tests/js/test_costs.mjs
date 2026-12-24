@@ -22,10 +22,10 @@ equal("'about' only where it makes sense", [about("3 cents"), about("less than 1
 const price = (changes) => run("priceText")(sample("estimate", changes));
 check("print and one's own text are free", /^3 pages\. This is free\.$/.test(price({ pages: 3, billable: false })));
 let says = price({ pages: 40, free_possible: false, cost_low: 0.36, cost_high: 1.2 });
-equal("it says what it will cost, as a range", says, "40 pages. This will cost about 36 cents to $1.20.");
+equal("it says what it will cost, as a range", says, "40 pages. Estimated cost: about 36 cents to $1.20.");
 says = price({ pages: 40 });
 check("free with a free key, and what it costs otherwise",
-  /free with a free Google key\. If you have turned on billing at Google, it costs/.test(says), says);
+  /free with a free Google key\. If you have turned on billing at Google, the estimated cost is/.test(says), says);
 says = price({ pages: 1200, free_per_day: 500, cost_low: 2.8, cost_high: 9 });
 check("what is free takes longer than a day, if there is much of it",
   /takes about 3 days: Google reads about 500 pages a day for free/.test(says) && /\$2\.80 to \$9\.00/.test(says), says);
@@ -51,9 +51,11 @@ check("and shown", page.$("price").textContent.startsWith("7 pages."), page.$("p
 // --- after it --------------------------------------------------------------------- //
 const cost = (changes) => run("costText")({ ...sample("job").tokens, calls: 3, cost: 0.12, ...changes });
 equal("nothing asked, nothing to say", cost({ calls: 0 }), "");
-equal("what it has cost", cost({}), "This has cost about 12 cents.");
+equal("what it has cost", cost({}), "Actual cost: about 12 cents.");
+equal("while pages are still being read, it is the sum so far",
+  run("costText")({ ...sample("job").tokens, calls: 3, cost: 0.12, free_possible: false, on_plan: "" }, true), "Actual cost so far: about 12 cents.");
 check("a free key can't be told from a paid one, so it says both",
-  /free if you have a free key\. If you pay for it, it has cost about 12 cents/.test(cost({ free_possible: true })));
+  /free if you have a free key\. If you pay for it, the actual cost is about 12 cents/.test(cost({ free_possible: true })));
 check("on a plan", /part of your ChatGPT plan/.test(cost({ on_plan: "all", cost: 0 })));
 check("partly on a plan", /about 12 cents\. The rest was part of your ChatGPT plan/.test(cost({ on_plan: "some" })));
 check("no sum is made up", /doesn't know what this has cost/.test(cost({ cost: null })));
@@ -67,6 +69,6 @@ check("without any thinking, that isn't mentioned", /^A has read 9,000 tokens an
 const again = (changes) => run("priceOfOne")(sample("again", changes));
 says = again({ free_possible: false, cost_low: 0.009, cost_high: 0.068, or_free: "Another" });
 check("a stronger model costs, or a free one reads it",
-  /^That costs up to 7 cents, or nothing with a free Google key: then a smaller model reads it\.$/.test(says), says);
-check("or is free, with a free key", /free with a free Google key\. Otherwise it costs/.test(again({})), again({}));
+  /^Estimated cost: up to 7 cents, or nothing with a free Google key: then a smaller model reads it\.$/.test(says), says);
+check("or is free, with a free key", /free with a free Google key\. Otherwise the estimated cost is/.test(again({})), again({}));
 check("on a plan it counts toward its limits", /limits of your ChatGPT plan/.test(again({ on_plan: true })));

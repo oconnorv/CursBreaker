@@ -29,7 +29,7 @@ function showPrice() {
   }, 250);
 }
 
-// One line that says what it will cost.
+// One line that says what it will cost: always marked as an estimate.
 function priceText(e) {
   const pages = count(e.pages, "page");
   if (!e.billable) return `${pages}. This is free.`;
@@ -39,11 +39,11 @@ function priceText(e) {
   }
   const sum = e.cost_high === null
     ? `${money(e.cost_low)} or more` : about(moneyRange(e.cost_low, e.cost_high));
-  if (!e.free_possible) return `${pages}. This will cost ${sum}.`;
+  if (!e.free_possible) return `${pages}. Estimated cost: ${sum}.`;
   const days = e.free_per_day ? Math.ceil(e.pages / e.free_per_day) : 1;
   return `${pages}. This is free with a free ${e.company} key`
     + (days > 1 ? `, but takes about ${days} days: ${e.company} reads about ${number(e.free_per_day)} pages a day for free.` : ".")
-    + ` If you have turned on billing at ${e.company}, it costs ${sum}.`;
+    + ` If you have turned on billing at ${e.company}, the estimated cost is ${sum}.`;
 }
 
 function priceBasis(e) {
@@ -339,7 +339,7 @@ function showResults(j) {
   $("folder-problem").hidden = !j.folder_problem;
   $("folder-problem").textContent = j.folder_problem
     && `Your files couldn't be put into your folder. ${j.folder_problem} They are safe here in the meantime.`;
-  $("batch-cost").textContent = costText(j.tokens);
+  $("batch-cost").textContent = costText(j.tokens, isBusy(j));
 
   const typing = j.content_type === "own";
   redraw($("results"), (alone.id === j.id && alone.files.length
@@ -366,13 +366,16 @@ function showResults(j) {
     + "</li>").join(""));
 }
 
-function costText({ calls, cost, free_possible, on_plan }) {
+// What it did cost, by what the service says it used. While pages are still being read,
+// that is only the sum so far.
+function costText({ calls, cost, free_possible, on_plan }, unfinished = false) {
   if (!calls) return "";
+  const soFar = unfinished ? " so far" : "";
   if (on_plan === "all") return "This was part of your ChatGPT plan.";
-  if (on_plan === "some" && cost !== null) return `This has cost ${about(money(cost))}. The rest was part of your ChatGPT plan.`;
+  if (on_plan === "some" && cost !== null) return `Actual cost${soFar}: ${about(money(cost))}. The rest was part of your ChatGPT plan.`;
   if (cost === null) return "CursBreaker doesn't know what this has cost.";
-  return free_possible ? `This was free if you have a free key. If you pay for it, it has cost ${about(money(cost))}.`
-    : `This has cost ${about(money(cost))}.`;
+  return free_possible ? `This was free if you have a free key. If you pay for it, the actual cost${soFar} is ${about(money(cost))}.`
+    : `Actual cost${soFar}: ${about(money(cost))}.`;
 }
 
 // The same for people who want to know exactly.

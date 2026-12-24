@@ -160,7 +160,8 @@ otherwise, each service reads with the model that gives the best value:
 | OpenAI ChatGPT | GPT-6.2 Sol | about $1.45 |
 | Anthropic Claude | Claude Sonnet 5.6 | about $1.80 |
 
-- **Before every batch** you see what it will cost, and afterwards what it did cost.
+- **Before every batch you see an estimate** of the cost. **Afterwards you see the actual
+  cost**, worked out from what the service reports it used and its listed prices.
 - **The free key from Google** needs no credit card. Google doesn't publish the daily
   limit; about 500 pages is what users report. If you reach it, CursBreaker waits and goes on
   the next day. In return, Google may keep the pages and use them to improve its
@@ -179,7 +180,7 @@ otherwise, each service reads with the model that gives the best value:
 
 1. **Add your scans:** TIFF, JPEG, PNG, GIF or PDF files, or a whole folder.
 2. **Choose how your pages are read.** You do this once.
-3. **Transcribe.** You see what it will cost first.
+3. **Transcribe.** You see an estimate of the cost first.
 
 **Your files are saved as they are finished**, in the folder `CursBreaker` inside your
 Documents. Every batch gets a folder of its own there. **Open the folder** takes you to it.
