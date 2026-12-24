@@ -165,10 +165,7 @@ summary:hover { text-decoration: underline; }
 .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
 .topbar-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
 .brand { display: flex; align-items: center; gap: .75rem; min-width: 0; }
-.logo {
-  flex: none; width: 2.6rem; height: 2.6rem; display: grid; place-items: center;
-  border-radius: var(--radius); background: linear-gradient(135deg, #6a49ff, #c0184b); color: #fff; font-weight: 800;
-}
+.logo { flex: none; width: 2.6rem; height: 2.6rem; }
 .tagline { margin: 0; color: var(--muted); font-size: .9rem; }
 
 main { container: page / inline-size; }

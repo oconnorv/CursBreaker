@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- logo.svg, made heavier and without its small parts, for the size of a browser tab. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#5a3be0"/><stop offset="1" stop-color="#a81648"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="12" fill="url(#tile)"/>
+  <g fill="#fff" transform="translate(2.2 2.2) scale(.93)">
+    <path fill-rule="evenodd" d="M32 0C23.6 0 18 5.6 18 12.4C18 17.4 21 21 25.6 25H38.4C43 21 46 17.4 46 12.4C46 5.6 40.4 0 32 0ZM32 7C35.8 7 38.6 9.4 38.6 12.8C38.6 16 35.8 19 32 22.2C28.2 19 25.4 16 25.4 12.8C25.4 9.4 28.2 7 32 7Z"/>
+    <path d="M13 21.5H51V30.5H36.2V37H51V42.4H45V46.6H51V52H36.2V56.5L32 64L27.8 56.5V30.5H13Z"/>
+  </g>
+</svg>

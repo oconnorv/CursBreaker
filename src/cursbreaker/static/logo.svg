@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- An ankh that ends as a skeleton key, with a pen nib for the key's pin.
+       favicon.svg is the same drawing made heavier, for the size of a browser tab. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#5a3be0"/><stop offset="1" stop-color="#a81648"/>
+    </linearGradient>
+    <mask id="slit">
+      <path fill="#fff" d="M0 0H64V64H0Z"/>
+      <circle cx="32" cy="55" r="1.6"/><path d="M31.5 55H32.5V64H31.5Z"/>
+    </mask>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tile)"/>
+  <g fill="#fff" transform="translate(4 3.9) scale(.875)">
+    <path fill-rule="evenodd" d="M32 1C24.9 1 20.2 5.8 20.2 11.9C20.2 16.7 23.2 20.4 27.6 24.6H36.4C40.8 20.4 43.8 16.7 43.8 11.9C43.8 5.8 39.1 1 32 1ZM32 6.4C35.8 6.4 38.2 8.8 38.2 12.1C38.2 15.5 35.6 18.6 32 22.1C28.4 18.6 25.8 15.5 25.8 12.1C25.8 8.8 28.2 6.4 32 6.4Z"/>
+    <path d="M16 20.8L28.6 23H35.4L48 20.8V29.6L35 27.7V35.4H48V39.4H44V42.4H48V46.4H35V49H29V27.7L16 29.6Z"/>
+    <rect x="26.6" y="47.8" width="10.8" height="3.4" rx="1.2"/>
+    <path mask="url(#slit)" d="M28.4 50.5H35.6C35.8 52 36.5 53.4 37.6 54.8L32 64L26.4 54.8C27.5 53.4 28.2 52 28.4 50.5Z"/>
+  </g>
+</svg>

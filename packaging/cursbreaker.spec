@@ -10,6 +10,7 @@ It bundles, besides the code:
      them the build works just as well, in English.
 """
 
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import (
@@ -73,4 +74,6 @@ exe = EXE(
     # UPX is off: compressing shared libraries can corrupt them, and the target
     # users prioritize "it just works" over size.
     upx=False,
+    # Only Windows shows an icon on a program that is a single file.
+    icon="../src/cursbreaker/static/favicon.ico" if sys.platform == "win32" else None,
 )

@@ -87,11 +87,11 @@ def test_colors_have_enough_contrast_in_both_themes():
 
 def test_every_color_is_one_of_those():
     """The check above only helps if nothing brings in a colour of its own. What may:
-    the logo, shadows, and the marks on the scan, which are checked below."""
+    shadows, and the marks on the scan, which are checked below."""
     css = _css()
     rules = css[css.index("html {"):]
     for rule in re.findall(r"[^{}]+\{[^{}]*#[0-9a-f]{3,6}[^{}]*\}", rules):
-        assert re.search(r"\.(logo|review-sheet|strip)\b", rule), rule
+        assert re.search(r"\.(review-sheet|strip)\b", rule), rule
 
 
 # --- 1.4.6, applied: links must actually use the AAA --link token -------- #
