@@ -335,8 +335,16 @@
         <p id="temperature-hint" class="hint">From 0 to 2: how freely it picks its words. Only some Gemini models still go by it.</p>
       </div>
     </div>
+    <label class="choice"><input type="checkbox" data-setting="refine_word_boxes" />
+      <span>Look for printed words on handwritten pages too, to mark their places more exactly
+      <span class="hint">It takes a second or two more for each page, and never changes the text.</span></span></label>
 
     <h3>Scans</h3>
+    <div class="field">
+      <label for="language">Language of the documents</label>
+      <select id="language" data-setting="language" aria-describedby="language-hint"></select>
+      <p id="language-hint" class="hint">This computer reads print in this language, and screen readers use it to pronounce the text. The AI services find out the language by themselves, also where there are several.</p>
+    </div>
     <label class="choice"><input type="checkbox" data-setting="preprocess" />
       <span>Turn photos upright, and make faint or grainy ones easier to read</span></label>
     <div class="fields">
@@ -346,15 +354,6 @@
         <p id="dpi-hint" class="hint">300 is recommended.</p>
       </div>
     </div>
-
-    <h3>Print</h3>
-    <fieldset id="print-languages" class="checks">
-      <legend>Languages of the print that this computer reads</legend>
-    </fieldset>
-    <p id="print-languages-hint" class="hint"></p>
-    <label class="choice"><input type="checkbox" data-setting="refine_word_boxes" />
-      <span>Look for printed words on handwritten pages too, to mark their places more exactly
-      <span class="hint">It takes a second or two more for each page, and never changes the text.</span></span></label>
 
     <h3>Where your scans are</h3>
     <div class="field">
@@ -384,11 +383,6 @@
           <button id="choose-results-folder" class="btn" type="button">Choose&hellip;</button>
         </div>
         <p id="results-folder-hint" class="hint">A folder of this computer, or an address in the cloud like those above. Every batch gets a folder of its own in it.</p>
-      </div>
-      <div class="field">
-        <label for="language">Language of the documents</label>
-        <select id="language" data-setting="language" aria-describedby="language-hint"></select>
-        <p id="language-hint" class="hint">Screen readers use it to pronounce the text.</p>
       </div>
       <div class="field">
         <label for="word_confidence">Word confidence in hOCR and ALTO files</label>
@@ -552,7 +546,7 @@
   </footer>
 
   <script src="/static/common.js?v=1"></script>
-  <script src="/static/settings.js?v=4"></script>
+  <script src="/static/settings.js?v=5"></script>
   <script src="/static/files.js?v=3"></script>
   <script src="/static/review.js?v=4"></script>
   <script src="/static/app.js?v=44"></script>

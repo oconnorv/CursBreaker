@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 
 from platformdirs import user_config_dir
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from .pricing import LARGEST_USEFUL_SIDE, SUCCESSORS, default_model_for, pricing_for
 
@@ -81,7 +81,6 @@ class Settings(BaseModel):
     # local OCR work), and only worth it for print: it can't read enough
     # handwriting to matter there.
     refine_word_boxes: bool = False
-    tesseract_language: str = "eng"  # one or more of tesseract_client's, as in "eng+fra"
     pdf_dpi: int = 300
     # The longest side of the image that is sent, in pixels. The services make a
     # larger one smaller themselves, so it would only take longer to send. 0 = the
@@ -103,8 +102,26 @@ class Settings(BaseModel):
     results_folder: str = ""  # where finished files go, also in the cloud; empty = Documents/CursBreaker
     word_confidence: int = 95  # x_wconf for words on detected lines
     interpolated_confidence: int = 60  # x_wconf for words on interpolated lines
-    # The language of the documents. Screen readers go by it to pronounce the text.
+    # The language of the documents. Screen readers go by it to pronounce the text, and
+    # Tesseract to read print. The AI services find it out by themselves.
     language: str = "en"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_two_languages(cls, data):
+        """Earlier versions asked for the language of print separately. If only that had
+        been chosen, it is the language of the documents."""
+        if isinstance(data, dict) and "tesseract_language" in data:
+            from .tesseract_client import language_of
+
+            data = dict(data)
+            codes = str(data.pop("tesseract_language")).replace(" ", "").split("+")
+            chosen = [language_of(code) for code in codes if code != "eng" and language_of(code)]
+            if chosen and data.get("language", "en") == "en":
+                data["language"] = chosen[0]
+        if isinstance(data, dict) and data.get("language") == "zh":  # now one for each script
+            data = {**data, "language": "zh-Hant"}
+        return data
 
     @property
     def model(self) -> str:

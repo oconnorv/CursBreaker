@@ -32,8 +32,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install . pyinstaller
-      - name: Download languages for Tesseract
-        run: python packaging/fetch_languages.py
       - name: Build
         run: pyinstaller packaging/cursbreaker.spec
       - uses: actions/upload-artifact@v4

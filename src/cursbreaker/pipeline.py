@@ -482,9 +482,15 @@ def _process_page_text_only(
     tell("reading print (Tesseract)…")
     tesseract_client.require_available()
     page = _blank_page(loaded)
-    page.lines = tesseract_client.transcribe_page(loaded.image, lang=settings.tesseract_language)
+    page.lines = tesseract_client.transcribe_page(loaded.image, lang=_print_language(settings))
     page.plain_text = page.text_from_lines()
     return page
+
+
+def _print_language(settings: Settings) -> str:
+    """Reading print as if it were English is still better than not at all; the page
+    says so (see ``print`` in the server's settings)."""
+    return tesseract_client.code_of(settings.language) or "eng"
 
 
 def _refine_word_boxes(
@@ -493,10 +499,11 @@ def _refine_word_boxes(
     """In place: use Tesseract's word boxes wherever its reading agrees with the
     transcription. Line text is never touched. Words it can't read keep the boxes
     measured from the ink, and any per-line failure leaves that line as it was."""
+    lang = _print_language(settings)
     for image, alike in each_way(page_image, lines):
         for line in alike:
             try:
-                ocr_words = _tesseract_words_for_line(image, line.box, settings)
+                ocr_words = _tesseract_words_for_line(image, line.box, lang)
             except Exception:
                 # Tesseract choking on one region must not lose that line's text.
                 continue
@@ -516,7 +523,7 @@ def _refine_word_boxes(
 
 
 def _tesseract_words_for_line(
-    page_image, line_box: PixelBox, settings: Settings
+    page_image, line_box: PixelBox, lang: str
 ) -> list[OcrWord]:
     """OCR a small crop around ``line_box`` and return Tesseract's per-word boxes
     in page coordinates (PSM 7, since Gemini already isolated one line)."""
@@ -531,7 +538,7 @@ def _tesseract_words_for_line(
     crop = page_image.crop((x0, y0, x1, y1))
     words: list[OcrWord] = []
     for tl in tesseract_client.transcribe_region(
-        crop, lang=settings.tesseract_language, psm=7, offset=(x0, y0)
+        crop, lang=lang, psm=7, offset=(x0, y0)
     ):
         words.extend(tl.words or [])
     return words
