@@ -32,6 +32,8 @@ dependencies = [
     "azure-identity>=1.17",
     # Scans from web links (cloud.py), and newer accuracy figures (figures.py).
     "httpx>=0.27",
+    # To list what CursBreaker is built on (credits.py).
+    "packaging>=22.0",
     # Tesseract itself, which reads print. Everything else works without it, on the
     # computers it isn't ready-made for: Windows on ARM, and macOS before 15. (Those
     # are listed by their Darwin release. pip 24 and 25 stop with an error when told
@@ -55,7 +57,7 @@ cursbreaker = "cursbreaker.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cursbreaker = ["published_test.json", "static/*", "fonts/*", "tessdata/*"]
+cursbreaker = ["published_test.json", "static/*", "fonts/*", "tessdata/*", "licenses/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

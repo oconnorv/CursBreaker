@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Credits and licenses - CursBreaker</title>
+  <script>
+    /* The colors and the text size chosen on the start page. See index.html. */
+    (() => {
+      const saved = (name) => { try { return localStorage.getItem(name) || ""; } catch (e) { return ""; } };
+      const look = document.documentElement.dataset;
+      const light = window.matchMedia("(prefers-color-scheme: light)").matches;
+      look.theme = saved("cb.colors") || (light || saved("cb.theme") === "light" ? "light" : "dark");
+      look.text = saved("cb.text");
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=44" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="alternate icon" type="image/png" href="/static/favicon.png" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="topbar" role="banner">
+    <div class="brand">
+      <img class="logo" src="/static/logo.svg" alt="" width="42" height="42" />
+      <h1>Credits and licenses</h1>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+   <div class="steps">
+    <section class="card" aria-labelledby="thanks-heading">
+      <h2 id="thanks-heading">Whose work this is built on</h2>
+      <p>CursBreaker is free because many people have given their work away. Thank you to all
+        of them, and above all to these. The links open in a new tab.</p>
+      <ul>
+        <li><a href="https://github.com/tesseract-ocr/tesseract" target="_blank" rel="noopener noreferrer">Tesseract<span class="sr-only"> (in a new tab)</span></a>
+          reads printed pages on your own computer. Ray Smith began it at Hewlett-Packard, Google
+          developed it further, and Stefan Weil, Zdenko Podobny and other volunteers look after it.
+          Its <a href="https://github.com/tesseract-ocr/tessdata_fast" target="_blank" rel="noopener noreferrer">language data<span class="sr-only"> (in a new tab)</span></a>
+          comes from the same project.</li>
+        <li><a href="https://github.com/sirfz/tesserocr" target="_blank" rel="noopener noreferrer">tesserocr<span class="sr-only"> (in a new tab)</span></a>
+          connects Tesseract to CursBreaker, and
+          <a href="https://github.com/DanBloomberg/leptonica" target="_blank" rel="noopener noreferrer">Leptonica<span class="sr-only"> (in a new tab)</span></a>
+          prepares its pictures.</li>
+        <li><a href="https://github.com/pymupdf/PyMuPDF" target="_blank" rel="noopener noreferrer">PyMuPDF and MuPDF<span class="sr-only"> (in a new tab)</span></a>
+          by Artifex Software open and make the PDF files.</li>
+        <li><a href="https://python-pillow.github.io/" target="_blank" rel="noopener noreferrer">Pillow<span class="sr-only"> (in a new tab)</span></a>
+          and <a href="https://numpy.org/" target="_blank" rel="noopener noreferrer">NumPy<span class="sr-only"> (in a new tab)</span></a>
+          work on the pictures of your pages.</li>
+        <li><a href="https://dejavu-fonts.github.io/" target="_blank" rel="noopener noreferrer">DejaVu Sans<span class="sr-only"> (in a new tab)</span></a>
+          is the font of the text in searchable PDF files.</li>
+        <li><a href="https://www.genea.ca/rankings/" target="_blank" rel="noopener noreferrer">Genea Research<span class="sr-only"> (in a new tab)</span></a>
+          published the test that the accuracy figures in Advanced settings come from.</li>
+        <li><a href="https://generativehistory.substack.com/" target="_blank" rel="noopener noreferrer">Mark Humphries<span class="sr-only"> (in a new tab)</span></a>
+          inspired the way pages are transcribed, with <cite>Generative History</cite> and
+          <a href="https://github.com/mhumphries2323/Transcription_Pearl" target="_blank" rel="noopener noreferrer">Transcription Pearl<span class="sr-only"> (in a new tab)</span></a>.</li>
+      </ul>
+    </section>
+
+    <section class="card" aria-labelledby="licenses-heading">
+      <h2 id="licenses-heading">The licenses</h2>
+      <p>CursBreaker itself is under the GNU Affero General Public License, version 3 or later.
+        <a href="https://github.com/oconnorv/CursBreaker" target="_blank" rel="noopener noreferrer">Its source code is on GitHub (in a new tab)</a>.
+        These are the other programs and libraries in it. Open one to read its license.</p>
+      <ul class="libraries" role="list">
+<!-- libraries -->
+      </ul>
+    </section>
+   </div>
+  </main>
+</body>
+</html>

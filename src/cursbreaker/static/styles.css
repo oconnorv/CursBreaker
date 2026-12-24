@@ -221,6 +221,8 @@ main { container: page / inline-size; }
 .glossary dd { margin: 0; color: var(--muted); }
 
 .credits { text-align: center; color: var(--muted); font-size: .9rem; padding-bottom: 2.5rem; }
+.libraries { list-style: none; margin: 1rem 0; padding: 0; }
+.license-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---- one batch --------------------------------------------------------------------- */
 

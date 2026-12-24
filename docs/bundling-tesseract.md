@@ -63,5 +63,6 @@ pyinstaller packaging/cursbreaker.spec
 
 Tesseract and its language data are under the Apache License 2.0, which may be combined
 with CursBreaker's AGPL-3.0-or-later. Its text lies beside that data. The standalone
-builds also pass on the image libraries in `tesserocr`; `packaging/tesseract_licenses.txt`
-has their licences and goes into every build.
+builds also pass on the image libraries in `tesserocr`; `src/cursbreaker/licenses/tesseract.txt`
+has their licences. The page **credits and licenses** in the app shows them, with those of
+everything else that is in a build.
