@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from cursbreaker import jobs, server
+from cursbreaker import jobs, server, tesseract_client
 from cursbreaker.providers import PROVIDERS
 from cursbreaker.server import app
 
@@ -473,22 +473,23 @@ def test_favicon_route_never_500s():
     assert r.status_code in (200, 204)
 
 
-def test_tesseract_status_endpoint_reports_availability():
-    r = client.get("/api/tesseract")
-    assert r.status_code == 200
-    body = r.json()
-    if body["available"]:
-        assert body["version"] and body["languages"] == ["eng"] and body["languages_dir"]
-    else:
-        assert "Tesseract" in body["error"]
+def test_the_page_is_told_whether_print_can_be_read():
+    now = client.get("/api/settings").json()["print"]
+    assert now["knows_language"] and (not now["error"] or "Tesseract" in now["error"])
+    now = client.post("/api/settings", json={"language": "nv"}).json()["print"]
+    assert not now["knows_language"]  # Navajo
+
+
+def test_every_language_of_print_can_be_chosen():
+    offered = client.get("/static/settings.js").text.split("DOCUMENT_LANGUAGES = [")[1].split("]")[0]
+    assert set(tesseract_client._CODES) <= set(re.findall(r'"([^"]+)"', offered))
 
 
 def test_content_type_round_trips_through_settings_api():
     r = client.post(
-        "/api/settings", json={"content_type": "handwriting", "tesseract_language": "eng"}
+        "/api/settings", json={"content_type": "handwriting"}
     ).json()
     assert r["content_type"] == "handwriting"
-    assert r["tesseract_language"] == "eng"
 
 
 def test_refine_word_boxes_round_trips_through_settings_api():
@@ -515,8 +516,8 @@ def test_the_page_offers_every_way_to_read():
     for setting in ("mode", "thinking_level", "pdf_dpi", "refine_word_boxes", "language"):
         assert f'data-setting="{setting}"' in advanced and f'"{setting}"' not in first
     assert 'id="models"' in advanced and "model" not in re.sub(r"<!--.*?-->|<dd>.*?</dd>", "", first)
-    # Print in other languages, and what to do when Tesseract doesn't work here.
-    assert 'id="print-languages"' in advanced and 'id="print-note"' in first
+    # What to do when Tesseract doesn't work here.
+    assert 'id="print-note"' in first
 
 
 def test_demo_mode_is_gone():

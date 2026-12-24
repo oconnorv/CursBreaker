@@ -33,7 +33,7 @@ from PIL import Image
 from pydantic import BaseModel, ValidationError
 from starlette.background import BackgroundTask
 
-from . import __version__, accuracy, chatgpt_plan, cloud, figures, jobs, results
+from . import __version__, accuracy, chatgpt_plan, cloud, figures, jobs, results, tesseract_client
 from .config import CLOUD_SECRETS, Settings, load_settings, save_settings
 from .hocr import read_hocr
 from .images import SUPPORTED_EXT, count_content_pages, is_supported, pdf_has_text_layer
@@ -117,6 +117,11 @@ def _settings_view(settings: Settings) -> dict:
     return {
         **settings.public_dict(),
         "results_root": _results_root(settings),
+        # Whether print can be read on this computer, and in this language.
+        "print": {
+            "error": tesseract_client.status().error,
+            "knows_language": bool(tesseract_client.code_of(settings.language)),
+        },
         "chatgpt": {
             "signed_in": chatgpt_plan.signed_in(),
             "account": chatgpt_plan.account(),
@@ -289,22 +294,6 @@ def sign_out_of_chatgpt():
     because that costs extra: the person has to say so."""
     ended = chatgpt_plan.sign_out()
     return {**_settings_view(load_settings()), "ended": ended}
-
-
-@app.get("/api/tesseract")
-def tesseract_status():
-    """Whether print can be read on this computer, in which languages, and where
-    to put more of them."""
-    from . import tesseract_client
-
-    st = tesseract_client.status()
-    return {
-        "available": st.installed,
-        "version": st.version,
-        "languages": st.languages,
-        "languages_dir": st.languages_dir,
-        "error": st.error,
-    }
 
 
 @app.get("/api/key-status")

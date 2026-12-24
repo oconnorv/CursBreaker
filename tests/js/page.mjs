@@ -56,7 +56,7 @@ const SAMPLES = {
   settings: {
     provider: "gemini", chatgpt_plan: false, chosen_models: {}, thinking_level: "", media_resolution: "high",
     temperature: 0.3, max_output_tokens: 16384, mode: "one_pass", content_type: "handwriting",
-    update_figures: true, refine_word_boxes: false, tesseract_language: "eng", pdf_dpi: 300, max_dimension: 2576, preprocess: true,
+    update_figures: true, refine_word_boxes: false, pdf_dpi: 300, max_dimension: 2576, preprocess: true,
     outputs: [], scans_from: "", s3_key_id: "", s3_endpoint: "",
     cloud_keys: { s3_secret: false, gcs_key: false, azure_key: false }, results_folder: "", word_confidence: 95, interpolated_confidence: 60, language: "en",
     model: "gemini-3.5-flash-lite", model_label: "Gemini 3.5 Flash-Lite",
@@ -65,6 +65,7 @@ const SAMPLES = {
       anthropic: { set: false, hint: "", source: null }, openai: { set: false, hint: "", source: null },
     },
     results_root: "/home/me/Documents/CursBreaker",
+    print: { error: "", knows_language: true },
     chatgpt: { signed_in: false, account: "", problem: "" },
   },
   staged: { files: [{ id: "a", name: "a.tif", pages: 1, has_text: false }] },

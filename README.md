@@ -94,12 +94,10 @@ cost. Tesseract is part of CursBreaker, so there is nothing else to install.
 
 - **Newspapers and other pages in columns** are read column by column. CursBreaker
   finds the columns itself; letters, lists and tables are read straight across.
-- **Other languages.** English comes with CursBreaker. The standalone downloads also
-  have 19 others: European languages, Latin, Hebrew, and German in Fraktur type
-  (`deu_latf`). To add one, download its file from
-  [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) (`fra.traineddata`
-  for French) into the folder named under **Advanced settings → Print**. It can then be
-  ticked there, also together with others.
+- **40 languages** are built in, among them Latin, Hebrew, Yiddish, and German in the old
+  blackletter type (Fraktur). There is nothing to download. Choose yours once, as
+  **Language of the documents** in Advanced settings. For pages that mix several
+  languages, an AI service is the better choice.
 - **Older computers.** On a Mac this needs macOS 15 or later, and it isn't available
   for Python on Windows with an ARM processor. Everything else in CursBreaker works
   there. ([How to get it on an older Mac](docs/bundling-tesseract.md#older-macs).)
@@ -284,14 +282,15 @@ next batch on, and one button puts everything back as recommended.
   smallest models read better that way ([measurements](benchmark/README.md#once-or-twice)).
 - **How long it thinks, how closely it looks,** the size of the picture that is sent,
   the resolution of PDF pages, and whether photos are turned upright and faint scans made
-  easier to read.
-- **Print:** the languages to read, and whether to look for printed words on handwritten
-  pages too, to mark their places more exactly.
+  easier to read. Also whether to look for printed words on handwritten pages, to mark
+  their places more exactly.
+- **Language of the documents:** this computer reads print in it, and screen readers need
+  it to pronounce the text. The AI services find out the language by themselves.
 - **Where your scans are:** a folder of this computer, or an address
   [in the cloud](#scans-and-finished-files-in-the-cloud). Step 1 then has a button that adds
   all scans in it.
-- **Finished files:** which kinds to make, the folder for them (here or in the cloud), and the language of the
-  documents, which screen readers need to pronounce the text.
+- **Finished files:** which kinds to make, the folder for them (here or in the cloud), and
+  the word confidence in hOCR and ALTO files.
 
 Two more settings are environment variables: `CURSBREAKER_RESULTS_DIR` is the folder for
 finished files if none has been chosen, and `CURSBREAKER_WORK_DIR` is where CursBreaker
@@ -399,8 +398,8 @@ The files also say which lines a person has checked:
 
 A GitHub Actions workflow (`.github/workflows/build.yml`) builds standalone
 executables for Windows, macOS and Linux with PyInstaller on tagged releases. They
-need nothing else, not even Python: Tesseract is in them too, with the data for 20
-languages. [`docs/bundling-tesseract.md`](docs/bundling-tesseract.md) has the details.
+need nothing else, not even Python: Tesseract is in them too, with the data for
+all languages. [`docs/bundling-tesseract.md`](docs/bundling-tesseract.md) has the details.
 
 ## Credits & license
 

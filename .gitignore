@@ -16,9 +16,6 @@ env/
 .coverage
 htmlcov/
 
-# Languages downloaded for the standalone builds
-/packaging/tessdata/
-
 # Local app data / scratch
 *.hocr
 *.txt.out

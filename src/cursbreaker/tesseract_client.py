@@ -4,7 +4,7 @@ Tesseract is built in: the ``tesserocr`` package holds the whole engine, so ther
 is no program to install or to look for. It costs nothing, needs no network, and
 says where every word is and how sure it is of it.
 
-* :func:`status` -- whether it works here, its version and its languages.
+* :func:`status` -- whether it works here, and its version.
 * :func:`transcribe_page` -- read a whole page, column by column.
 * :func:`transcribe_region` -- read a piece of a page.
 
@@ -17,16 +17,13 @@ from __future__ import annotations
 import logging
 import os
 import platform
-import shutil
 import sys
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
-from platformdirs import user_data_dir
 
 from .layout import Zone, find_zones
 from .models import OcrWord, PixelBox, TranscribedLine
@@ -42,31 +39,27 @@ _MARGIN = 12
 # It refuses images that are wider or taller than this.
 _LARGEST = 32767
 
-# English comes with CursBreaker. A Tesseract that was installed separately may
-# have brought other languages; they work here too.
-_OUR_DATA = Path(__file__).parent / "tessdata"
-_DATA_ELSEWHERE = (
-    "$TESSDATA_PREFIX",
-    "/usr/share/tesseract-ocr/5/tessdata",
-    "/usr/share/tesseract-ocr/4.00/tessdata",
-    "/usr/share/tessdata",
-    "/usr/local/share/tessdata",
-    "/opt/homebrew/share/tessdata",
-    r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tessdata",
-    r"%ProgramFiles%\Tesseract-OCR\tessdata",
-)
-# Files that look like languages and aren't: page orientation, equations.
-_NOT_LANGUAGES = {"osd", "equ"}
+# Every language comes with CursBreaker, however it is run. To add one, put its file
+# there and its name below, and offer it in settings.js.
+_DATA = Path(__file__).parent / "tessdata"
+# What Tesseract calls the languages that documents can be in.
+_CODES = {
+    "ar": "ara", "chr": "chr", "cs": "ces", "cy": "cym", "da": "dan", "de": "deu",
+    "de-Latf": "deu_latf", "el": "ell", "en": "eng", "es": "spa", "et": "est", "fi": "fin",
+    "fr": "fra", "ga": "gle", "gd": "gla", "he": "heb", "hr": "hrv", "hu": "hun", "hy": "hye",
+    "is": "isl", "it": "ita", "ja": "jpn", "ko": "kor", "la": "lat", "lt": "lit", "lv": "lav",
+    "nl": "nld", "no": "nor", "pl": "pol", "pt": "por", "ro": "ron", "ru": "rus", "sk": "slk",
+    "sl": "slv", "sv": "swe", "tl": "fil", "tr": "tur", "uk": "ukr", "vi": "vie", "yi": "yid",
+    "zh-Hans": "chi_sim", "zh-Hant": "chi_tra",
+}
 
 
 @dataclass
 class TesseractStatus:
-    """Whether print can be read on this computer, and in which languages."""
+    """Whether print can be read on this computer."""
 
     installed: bool
     version: str = ""
-    languages: list[str] = field(default_factory=list)
-    languages_dir: str = ""  # where people can add more
     error: str = ""  # what to tell the user when it isn't installed
 
 
@@ -78,13 +71,20 @@ def status() -> TesseractStatus:
         import tesserocr
     except Exception as exc:  # also when a library in it doesn't load
         return TesseractStatus(installed=False, error=_why_missing(exc))
-    languages = {f.stem for d in _data_folders() for f in d.glob("*.traineddata")}
     return TesseractStatus(
         installed=True,
         version=tesserocr.tesseract_version().split("\n")[0].removeprefix("tesseract "),
-        languages=sorted(languages - _NOT_LANGUAGES),
-        languages_dir=str(languages_dir()),
     )
+
+
+def code_of(language: str) -> str:
+    """What Tesseract calls a language of documents; "" if it can't read it."""
+    return _CODES.get(language, "")
+
+
+def language_of(code: str) -> str:
+    """The language of documents that Tesseract calls this; "" if there is none."""
+    return next((language for language, name in _CODES.items() if name == code), "")
 
 
 def is_available() -> bool:
@@ -106,45 +106,6 @@ def _why_missing(exc: Exception) -> str:
     if sys.platform == "win32" and platform.machine() != "AMD64":
         return f"{part} isn't available for Python on this kind of Windows computer ({platform.machine()})."
     return f"{part} is missing or damaged ({exc}). Install CursBreaker again, then restart it."
-
-
-def languages_dir() -> Path:
-    """The folder where people can add languages: one ``.traineddata`` file each."""
-    return Path(user_data_dir("CursBreaker", appauthor=False)) / "tesseract" / "tessdata"
-
-
-def _data_folders() -> list[Path]:
-    """Where to look for languages. What people have added themselves comes first."""
-    elsewhere = (Path(os.path.expandvars(folder)) for folder in _DATA_ELSEWHERE)
-    return [d for d in (languages_dir(), _OUR_DATA, *elsewhere) if d.is_dir()]
-
-
-_gathered: dict[str, tempfile.TemporaryDirectory] = {}
-_gathering = threading.Lock()
-
-
-def _data_folder(lang: str) -> Path:
-    """The folder with the data for a language, or for several (``eng+fra``)."""
-    names = [f"{code}.traineddata" for code in lang.split("+")]
-    folders = _data_folders()
-    for folder in folders:
-        if all((folder / name).is_file() for name in names):
-            return folder
-    found = {name: next((d / name for d in folders if (d / name).is_file()), None) for name in names}
-    missing = [name for name, file in found.items() if file is None]
-    if missing:
-        raise RuntimeError(
-            f"Tesseract has no data for the language “{lang}”. It has: {', '.join(status().languages)}. "
-            f"To add a language, put its file ({', '.join(missing)}, from "
-            f"https://github.com/tesseract-ocr/tessdata_fast) into the folder {languages_dir()}"
-        )
-    with _gathering:  # Tesseract wants them side by side
-        if lang not in _gathered:
-            together = tempfile.TemporaryDirectory(prefix="cursbreaker-tessdata-")
-            for name, file in found.items():
-                shutil.copy(file, Path(together.name) / name)
-            _gathered[lang] = together
-        return Path(_gathered[lang].name)
 
 
 def _name_for_engine(folder: Path) -> bytes:
@@ -172,14 +133,13 @@ def _engine(lang: str):
     if getattr(_this_thread, "lang", None) != lang:
         import tesserocr
 
-        folder = _data_folder(lang)
         _this_thread.lang = _this_thread.engine = None
         try:
             engine = tesserocr.PyTessBaseAPI(
-                path=_name_for_engine(folder), lang=lang, variables={"debug_file": os.devnull}
+                path=_name_for_engine(_DATA), lang=lang, variables={"debug_file": os.devnull}
             )
         except RuntimeError as exc:
-            raise RuntimeError(f"Tesseract couldn't load the language “{lang}” from {folder}") from exc
+            raise RuntimeError(f"Tesseract couldn't load the language “{lang}” from {_DATA}") from exc
         _this_thread.lang, _this_thread.engine = lang, engine
     return _this_thread.engine
 

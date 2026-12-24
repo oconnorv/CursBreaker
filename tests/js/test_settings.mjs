@@ -78,7 +78,7 @@ page.requests.length = 0;
 await run("chooseWho")("text");
 equal("this computer reads print", saved, [{ content_type: "text" }]);
 check("which takes no key", $("key-part").hidden && !$("print-note").hidden && !$("who-done").hidden && run("readyToRead")());
-check("the languages have names", /^It is set to read English\./.test($("print-note").textContent), $("print-note").textContent);
+check("the languages have names", /^It reads English\./.test($("print-note").textContent), $("print-note").textContent);
 await run("chooseWho")("own");
 check("or the person types", run("whoReads")() === "You type or paste the text yourself." && run("readyToRead")());
 await run("chooseWho")("anthropic");
@@ -118,8 +118,7 @@ let models = { models: [MODEL("gemini", "small", "Small", 0.23, { best_value: tr
   MODEL("anthropic", "claude", "Clever", 3.57, { best_value: true }), MODEL("openai", "gpt", "Chatty", 0.07, { best_value: true, words_right: null, letters_wrong: null, cost_in_test: null })],
   own_others: { retired: { pages: 1, words: 90, words_right: 88 } }, published_test: { by: "A Tester", url: "https://tester/", date: "2026-12-21" }, prices_as_of: "2026-12-23", price_lists: [{ company: "Google", url: "https://gemini/prices" }] };
 const base = page.answer;
-page.answer = (method, url, body) => (url.startsWith("/api/models") ? models
-  : url === "/api/tesseract" ? { available: true, version: "5", languages: ["eng", "fra", "chi_sim"], languages_dir: "/x", error: "" } : base(method, url, body));
+page.answer = (method, url, body) => (url.startsWith("/api/models") ? models : base(method, url, body));
 await run("openAdvanced")();
 const listed = () => $("models").innerHTML;
 check("the best value comes first, and is what is recommended", /Small<\/b> \(recommended\)/.test(listed()) && !/Large<\/b> \(recommended\)/.test(listed()));
@@ -154,8 +153,19 @@ await run("loadModels")();
 equal("the service's recommended model is ticked", ticked(), [""]);
 check("how well one read a person's own pages", /94\.2% of words right.*on 3 pages/.test(rowOf("Large")) && /No pages yet/.test(rowOf("Small")));
 check("on a plan no price is shown", /Part of your plan/.test(rowOf("Chatty")) && !/cents|\$/.test(rowOf("Chatty")));
-check("languages have names, also Tesseract's own", /> English</.test($("print-languages").innerHTML) && /> French</.test($("print-languages").innerHTML)
-  && /> chi_sim</.test($("print-languages").innerHTML), $("print-languages").innerHTML);
+
+// --- the language of print -------------------------------------------------------------------- //
+const before = run("settings");
+const print = (language, now) => run("take")(sample("settings", { language, content_type: "text",
+  print: { ...sample("settings").print, ...now } }));
+print("de-Latf", {});
+check("what is read is said, by its name", /^It reads German in old blackletter/.test($("print-note").textContent), $("print-note").textContent);
+print("nv", { knows_language: false });
+check("and what can't be", /doesn't know Navajo.*accents/.test($("print-note").textContent) && /doesn't know Navajo/.test($("who-summary").textContent)
+  && !/good/.test($("who-summary").className), $("who-summary").textContent);
+print("en", { error: "It needs macOS 15." });
+equal("or that print can't be read at all", $("print-note").textContent, "It needs macOS 15.");
+run("take")(before);
 
 const boxes = [{ value: "txt", checked: false }, { value: "pdf", checked: false }];
 const group = { querySelectorAll: () => boxes };

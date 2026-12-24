@@ -72,3 +72,11 @@ def test_values_nobody_knows_any_more_are_put_right():
 def test_a_damaged_file_does_not_keep_the_program_from_starting(content):
     config_path().write_text(content)
     assert load_settings() == Settings()
+
+
+@pytest.mark.parametrize("old, language, now", [
+    ("eng", "en", "en"), ("eng", "fr", "fr"), ("fra", "en", "fr"), ("eng + fra", "en", "fr"),
+    ("fra", "it", "it"), ("deu_latf", "en", "de-Latf"), ("xyz", "en", "en"), ("eng", "zh", "zh-Hant"),
+])
+def test_the_languages_of_print_and_of_the_documents_are_one(old, language, now):
+    assert _saved(tesseract_language=old, language=language).language == now

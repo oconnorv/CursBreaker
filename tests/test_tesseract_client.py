@@ -1,4 +1,3 @@
-import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -38,7 +37,6 @@ def test_status_says_what_it_can_read(engine):
     st = tesseract_client.status()
     assert st.installed and not st.error
     assert st.version[0].isdigit()
-    assert st.languages == ["eng"]
 
 
 def test_without_the_engine_the_error_says_what_to_do(monkeypatch):
@@ -64,35 +62,30 @@ def test_where_there_is_no_engine_the_error_names_the_reason(monkeypatch, system
     assert reason in tesseract_client.status().error
 
 
-def test_people_can_add_languages(engine):
-    """A second language is made from the English data, under another name."""
-    folder = tesseract_client.languages_dir()
-    folder.mkdir(parents=True)
-    ours = ROOT / "src/cursbreaker/tessdata/eng.traineddata"
-    shutil.copy(ours, folder / "xyz.traineddata")
-    shutil.copy(ours, folder / "osd.traineddata")  # not a language
-    assert tesseract_client.status().languages == ["eng", "xyz"]
-    page = _printed_page()
-    expected = [line.text for line in tesseract_client.transcribe_page(page)]
-    # The second one needs data from two folders at once.
-    for lang in ("xyz", "eng+xyz", " eng + xyz ", ""):
-        assert [line.text for line in tesseract_client.transcribe_page(page, lang=lang)] == expected
+def test_every_language_of_print_is_built_in():
+    """Nobody should have to find, download or install one."""
+    there = {file.stem for file in (ROOT / "src/cursbreaker/tessdata").glob("*.traineddata")}
+    assert there == set(tesseract_client._CODES.values())
 
 
-def test_a_missing_language_is_named(engine):
-    with pytest.raises(RuntimeError) as e:
-        tesseract_client.transcribe_page(_printed_page(), lang="eng+fra")
-    assert "fra.traineddata" in str(e.value) and "eng.traineddata" not in str(e.value)
-    assert str(tesseract_client.languages_dir()) in str(e.value)
+@pytest.mark.parametrize("code", sorted(tesseract_client._CODES.values()))
+def test_every_language_can_be_loaded(engine, code):
+    assert tesseract_client.transcribe_page(_printed_page(), lang=code)
 
 
-def test_a_damaged_language_file_is_named(engine):
-    folder = tesseract_client.languages_dir()
-    folder.mkdir(parents=True)
-    (folder / "bad.traineddata").write_bytes(b"not what it should be")
-    with pytest.raises(RuntimeError, match="bad") as e:
-        tesseract_client.transcribe_page(_printed_page(), lang="bad")
-    assert str(folder) in str(e.value)
+def test_accents_are_read_in_the_language_that_has_them(engine):
+    page = _printed_page((1500, 150), ("Le château où naquit l'évêque, près de Genève",))
+    (line,) = tesseract_client.transcribe_page(page, lang="fra")
+    assert line.text.replace("’", "'") == "Le château où naquit l'évêque, près de Genève"
+
+
+def test_a_damaged_language_file_is_named(engine, monkeypatch, tmp_path):
+    (tmp_path / "bad.traineddata").write_bytes(b"not what it should be")
+    with monkeypatch.context() as now:
+        now.setattr(tesseract_client, "_DATA", tmp_path)
+        with pytest.raises(RuntimeError, match="bad") as e:
+            tesseract_client.transcribe_page(_printed_page(), lang="bad")
+        assert str(tmp_path) in str(e.value)
     # And it can go on in another language.
     assert tesseract_client.transcribe_page(_printed_page())
 

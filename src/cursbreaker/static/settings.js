@@ -63,18 +63,20 @@ function showWho() {
   $("who-done").hidden = !ready;
   const summary = whoReads();
   $("who-summary").textContent = summary;
-  $("who-summary").className = "state " + (keyState === "works" || !usesService() ? "good" : "");
+  $("who-summary").className = "state " + (keyState === "works" || (!usesService() && !(settings.content_type === "text" && lacksLanguage())) ? "good" : "");
 
   $("print-note").hidden = settings.content_type !== "text";
-  $("print-note").textContent = `It is set to read ${languageNames(settings.tesseract_language)}. `
-    + "You can choose other languages in Advanced settings.";
+  $("print-note").textContent = settings.print.error || lacksLanguage()
+    || `It reads ${languageName(settings.language)}. If your pages are in another language, choose it in Advanced settings.`;
   $("key-part").hidden = !usesService();
   if (usesService()) showKeyPart();
 }
 
 // "Google Gemini reads them. The key works."
 function whoReads() {
-  if (settings.content_type === "text") return "This computer reads them. Only print and typing.";
+  if (settings.content_type === "text") {
+    return `This computer reads them. Only print and typing. ${lacksLanguage()}`.trim();
+  }
   if (settings.content_type === "own") return "You type or paste the text yourself.";
   const model = settings.chosen_models[settings.provider];
   return `${service().label} reads them${model ? `, with ${settings.model_label}` : ""}.`
@@ -243,15 +245,24 @@ function finishChoosing() {
 // ---- Advanced settings ----------------------------------------------------- //
 // A field with data-setting holds the setting of that name.
 
-const DOCUMENT_LANGUAGES = ["en", "es", "fr", "de", "it", "pt", "nl", "da", "no", "sv", "fi",
+const DOCUMENT_LANGUAGES = ["en", "es", "fr", "de", "it", "pt", "nl", "da", "no", "sv", "fi", "de-Latf",
   "is", "ga", "gd", "cy", "pl", "cs", "sk", "hu", "ro", "hr", "sl", "lt", "lv", "et", "ru", "uk",
-  "el", "la", "yi", "he", "ar", "hy", "tr", "zh", "ja", "ko", "vi", "tl", "haw", "chr", "nv"];
+  "el", "la", "yi", "he", "ar", "hy", "tr", "zh-Hans", "zh-Hant", "ja", "ko", "vi", "tl", "haw", "chr", "nv"];
+
+// Where a browser has no name, or one that is hard to find in the list.
+const OUR_NAMES = {
+  "de-Latf": "German in old blackletter (Fraktur)", "zh-Hans": "Chinese, simplified",
+  "zh-Hant": "Chinese, traditional", nv: "Navajo",
+};
 
 function languageName(code) {
+  if (OUR_NAMES[code]) return OUR_NAMES[code];
   try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code; }
-  catch (e) { return code; }  // a name of Tesseract's own, such as chi_sim
+  catch (e) { return code; }
 }
-const languageNames = (codes) => list((codes || "eng").split("+").map(languageName));
+// "" if this computer can read print in the language of the documents.
+const lacksLanguage = () => (settings.print.knows_language ? ""
+  : `This computer doesn't know ${languageName(settings.language)} and reads it as if it were English, so many accents and special letters will be wrong.`);
 
 async function openAdvanced() {
   tellAdvanced("");
@@ -262,7 +273,7 @@ async function openAdvanced() {
 }
 
 async function loadLists() {
-  try { await Promise.all([loadModels(), loadPrintLanguages()]); }
+  try { await loadModels(); }
   catch (e) { tellAdvanced(why(e)); }
 }
 
@@ -275,7 +286,8 @@ function showAdvanced() {
   const languages = $("language");
   if (!languages.options.length || ![...languages.options].some((o) => o.value === settings.language)) {
     const codes = new Set([...DOCUMENT_LANGUAGES, settings.language]);
-    languages.innerHTML = [...codes].map((code) => [languageName(code), code]).sort()
+    languages.innerHTML = [...codes].map((code) => [languageName(code), code])
+      .sort(([one], [other]) => one.localeCompare(other))
       .map(([name, code]) => `<option value="${escapeHtml(code)}">${escapeHtml(name)}</option>`).join("");
   }
   for (const field of $("advanced").querySelectorAll("[data-setting]")) {
@@ -441,19 +453,6 @@ async function useOtherModel() {
   await useModel($("model-service").value, name);
 }
 
-async function loadPrintLanguages() {
-  const { available, languages, languages_dir, error } = await api("GET", "/api/tesseract");
-  const chosen = settings.tesseract_language.split("+");
-  $("print-languages").innerHTML = "<legend>Languages of the print that this computer reads</legend>"
-    + [...new Set([...languages, ...chosen])].map((code) => `<label><input type="checkbox" value="${escapeHtml(code)}"
-        ${chosen.includes(code) ? "checked" : ""} /> ${escapeHtml(languageName(code))}</label>`).join("");
-  $("print-languages-hint").innerHTML = available
-    ? `Tick only those that your pages are in. To add a language, put its
-       <a href="https://github.com/tesseract-ocr/tessdata_fast" target="_blank" rel="noopener noreferrer">.traineddata file (in a new tab)</a>
-       into the folder <span class="path">${escapeHtml(languages_dir)}</span>`
-    : `${escapeHtml(error)} Handwriting can be read all the same.`;
-}
-
 async function putBack() {
   try { take(await api("POST", "/api/settings/recommended")); }
   catch (e) { tellAdvanced(`Not saved: ${why(e)}`); return; }
@@ -515,8 +514,6 @@ function wireSettings() {
   // All kinds are saved as "all", so that one a later version adds is among them.
   $("outputs").addEventListener("change", (e) => saveTicked(
     $("outputs"), "outputs", e.target, (kinds, all) => (kinds.length === all ? [] : kinds)));
-  $("print-languages").addEventListener("change", (e) => saveTicked(
-    $("print-languages"), "tesseract_language", e.target, (codes) => codes.join("+")));
   $("choose-results-folder").onclick = async () => {
     const folder = await chooseFolder("Choose the folder for finished files", inCloud(settings.results_root) ? "" : settings.results_root);
     if (folder) await savePlace("results_folder", folder);
